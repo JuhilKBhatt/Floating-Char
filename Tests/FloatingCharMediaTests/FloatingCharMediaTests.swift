@@ -1,0 +1,217 @@
+import AVFoundation
+import CoreGraphics
+import CoreVideo
+import FloatingCharCore
+import Foundation
+import ImageIO
+import Metal
+import Testing
+import UniformTypeIdentifiers
+@testable import FloatingCharMedia
+
+@Suite("FloatingCharMedia Tests")
+struct FloatingCharMediaTests {
+    private func makeTempDir() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FloatingCharMediaTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func makeCGImage(width: Int, height: Int, r: UInt8, g: UInt8, b: UInt8) throws -> CGImage {
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        for i in stride(from: 0, to: bytes.count, by: 4) {
+            bytes[i] = r
+            bytes[i + 1] = g
+            bytes[i + 2] = b
+            bytes[i + 3] = 255
+        }
+        let space = CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let ctx = try #require(CGContext(data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space, bitmapInfo: info))
+        return try #require(ctx.makeImage())
+    }
+
+    private func writePNG(to url: URL, width: Int, height: Int, r: UInt8, g: UInt8, b: UInt8) throws {
+        let image = try makeCGImage(width: width, height: height, r: r, g: g, b: b)
+        let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, image, nil)
+        #expect(CGImageDestinationFinalize(dest))
+    }
+
+    private func writeAnimatedGIF(to url: URL) throws {
+        let frame1 = try makeCGImage(width: 16, height: 16, r: 255, g: 0, b: 0)
+        let frame2 = try makeCGImage(width: 16, height: 16, r: 0, g: 0, b: 255)
+        let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, 2, nil))
+        let fileProps: [CFString: Any] = [
+            kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]
+        ]
+        CGImageDestinationSetProperties(dest, fileProps as CFDictionary)
+        // Frame 1 has sub-20ms delay (0.01s) which must clamp to 0.10s.
+        let props1: [CFString: Any] = [
+            kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFUnclampedDelayTime: 0.01]
+        ]
+        let props2: [CFString: Any] = [
+            kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFUnclampedDelayTime: 0.25]
+        ]
+        CGImageDestinationAddImage(dest, frame1, props1 as CFDictionary)
+        CGImageDestinationAddImage(dest, frame2, props2 as CFDictionary)
+        #expect(CGImageDestinationFinalize(dest))
+    }
+
+    private func writeTinyMOV(to url: URL) async throws {
+        let width = 32
+        let height = 32
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let settings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height
+        ]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        let attrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height
+        ]
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: attrs)
+        writer.add(input)
+        writer.startWriting()
+        writer.startSession(atSourceTime: .zero)
+
+        let pool = try #require(adaptor.pixelBufferPool)
+        for frameIdx in 0..<4 {
+            while !input.isReadyForMoreMediaData {
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            var pbOut: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pbOut)
+            let pb = try #require(pbOut)
+            CVPixelBufferLockBaseAddress(pb, [])
+            if let base = CVPixelBufferGetBaseAddress(pb) {
+                let rowBytes = CVPixelBufferGetBytesPerRow(pb)
+                let ptr = base.assumingMemoryBound(to: UInt8.self)
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let o = y * rowBytes + x * 4
+                        ptr[o] = 20       // B
+                        ptr[o + 1] = 200  // G
+                        ptr[o + 2] = 40   // R
+                        ptr[o + 3] = 255  // A
+                    }
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(pb, [])
+            adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(frameIdx), timescale: 10))
+        }
+
+        input.markAsFinished()
+        await writer.finishWriting()
+        #expect(writer.status == .completed)
+    }
+
+    @Test("StaticPhotoLoader decodes PNG into RGBA Metal texture and detects .photo")
+    func staticPhotoLoading() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("sample.png")
+        try writePNG(to: url, width: 24, height: 16, r: 220, g: 40, b: 80)
+
+        let kind = try MediaSourceDetector.detect(url: url)
+        #expect(kind == .photo)
+
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let texture = try StaticPhotoLoader.loadTexture(from: url, device: device)
+        #expect(texture.width == 24)
+        #expect(texture.height == 16)
+
+        var pixel = [UInt8](repeating: 0, count: 4)
+        texture.getBytes(&pixel, bytesPerRow: 24 * 4, from: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0)
+        #expect(pixel[0] > 200)
+        #expect(pixel[1] < 60)
+    }
+
+    @Test("StreamingGIFDecoder streams frames through ring buffer with clamped delays and looping")
+    func streamingGIFDecoding() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("anim.gif")
+        try writeAnimatedGIF(to: url)
+
+        let kind = try MediaSourceDetector.detect(url: url)
+        #expect(kind == .gif)
+
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let decoder = try StreamingGIFDecoder(url: url, device: device, ringSize: 2)
+        #expect(decoder.frameCount == 2)
+        #expect(decoder.frameDelays[0] == GIFTiming.defaultDelay)
+        #expect(abs(decoder.frameDelays[1] - 0.25) < 0.02)
+
+        let f0 = try decoder.nextFrame()
+        let f1 = try decoder.nextFrame()
+        let f2 = try decoder.nextFrame() // wraps back to index 0, reuses slot 0 texture
+
+        #expect(f0.index == 0)
+        #expect(f1.index == 1)
+        #expect(f2.index == 0)
+        #expect(f0.texture === f2.texture)
+        #expect(f0.texture !== f1.texture)
+    }
+
+    @Test("VideoFrameProvider opens MOV and zero-copy wraps CVPixelBuffer via CVMetalTextureCache")
+    @MainActor
+    func videoFrameProviderZeroCopy() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("clip.mov")
+        try await writeTinyMOV(to: url)
+
+        let kind = try MediaSourceDetector.detect(url: url)
+        #expect(kind == .video)
+
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let provider = try await VideoFrameProvider(url: url, device: device)
+        provider.play()
+        // Allow hardware pipeline to decode first frame.
+        var gotTexture: MTLTexture?
+        for _ in 0..<40 {
+            if let tex = provider.copyLatestFrame() ?? provider.copyCurrentPixelBufferTexture() {
+                gotTexture = tex
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        provider.stop()
+
+        let tex = try #require(gotTexture)
+        #expect(tex.width == 32)
+        #expect(tex.height == 32)
+    }
+
+    @Test("Typed MediaErrors are thrown for missing, unsupported, and corrupt files")
+    func errorHandling() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let missing = dir.appendingPathComponent("nope.png")
+        #expect(throws: MediaError.fileNotFound("nope.png")) {
+            _ = try MediaSourceDetector.detect(url: missing)
+        }
+
+        let txt = dir.appendingPathComponent("notes.txt")
+        try Data("hello".utf8).write(to: txt)
+        #expect(throws: MediaError.unsupportedFormat("txt")) {
+            _ = try MediaSourceDetector.detect(url: txt)
+        }
+
+        let badPNG = dir.appendingPathComponent("broken.png")
+        try Data("not a real png".utf8).write(to: badPNG)
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        #expect(throws: MediaError.corruptMedia("broken.png")) {
+            _ = try StaticPhotoLoader.loadTexture(from: badPNG, device: device)
+        }
+    }
+}

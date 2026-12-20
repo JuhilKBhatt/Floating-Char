@@ -64,11 +64,19 @@
 
 ---
 
-## Git & Repository Workflow
+## Git & Repository Workflow (`main` ← `dev` ← `feature/*`)
 
-- **Free to Use Git & Push**: Agents are authorized to stage, commit, branch, and push (`git push`) directly to the remote repository without asking for confirmation each time.
-- **Verify Before Pushing**: Run the build and test suite before committing and pushing so `main` stays green.
-- **Commit Hygiene**: Keep commits focused and atomic with clear, descriptive messages explaining what changed and why.
+- **Branch Hierarchy**:
+  - **`main`**: Stable, release/milestone-ready branch. **Never commit directly to `main`.**
+  - **`dev`**: Active integration branch. All work branches from `dev` and merges back into `dev`.
+  - **`feature/<slug>`** (or `fix/<slug>`, `docs/<slug>`, `chore/<slug>`): Short-lived topic branches created off `dev` for every task, feature, or bug fix.
+- **Automatic Branch & Merge Lifecycle** (agents must execute this automatically without waiting to be asked):
+  1. **Start on a Feature Branch**: From an up-to-date `dev`, create a dedicated branch (`git checkout dev && git checkout -b feature/<slug>`).
+  2. **Commit Atomically**: Make focused, well-described commits on the feature branch as logical units complete.
+  3. **Verify Before Merging**: Run the full build and test suite and confirm **all tests pass** before merging.
+  4. **Auto-Merge into `dev`**: Once verified, merge back into `dev` using a merge commit (`git checkout dev && git merge --no-ff feature/<slug>`), delete the merged local feature branch (`git branch -d feature/<slug>`), and push (`git push origin dev`).
+  5. **Promote `dev` → `main` on Milestones**: When a milestone in `docs/JOURNAL.md` is completed (or when requested by the user) and all tests pass, merge `dev` into `main` (`git checkout main && git merge --no-ff dev && git push origin main && git checkout dev`).
+- **Free to Use Git & Push**: Agents are authorized to run all standard git commands (`branch`, `checkout`, `add`, `commit`, `merge`, `push`) directly without asking for confirmation each time. Use `GIT_TERMINAL_PROMPT=0 git push` so non-interactive shells never hang if credentials aren't cached.
 - **Safety Boundary**: Avoid destructive history operations (such as `git push --force` or `git reset --hard` on shared branches) unless explicitly requested by the user.
 - **Secrets & Media Bloat**: Never commit secrets, credentials, signing certificates, or large unoptimized test videos unless explicitly intended as tracked test fixtures.
 
@@ -84,6 +92,33 @@ The `docs/` directory holds project documentation and a shared engineering journ
 
 ---
 
-## Keeping This File Current
+## Build, Run & Test Commands
 
-When initializing or updating the build system (e.g., Swift Package Manager `Package.swift` or Xcode project), document the exact build, run, and test commands (such as `swift test` or `xcodebuild test`) and top-level directory layout in this file so future agent sessions have accurate one-command verification steps.
+```bash
+# Build all modules and the macOS menu-bar executable
+swift build
+
+# Run the full automated test suite (Core, Renderer, Media, Shell)
+swift test
+
+# Launch the menu-bar desktop wallpaper app
+swift run FloatingCharApp
+```
+
+### Repository Layout
+```text
+Package.swift                       # Swift 6 / macOS 14+ package manifest
+Sources/
+  FloatingCharCore/                 # Pure ASCII math, ramps, GIF timing, PlaybackGovernor
+  FloatingCharRenderer/             # CoreText glyph atlas, ASCIIShader.metal, ASCIIRenderer
+    Resources/ASCIIShader.metal     # Single-pass Rec. 709 glyph-atlas Metal shader
+  FloatingCharMedia/                # StaticPhotoLoader, StreamingGIFDecoder, VideoFrameProvider
+  FloatingCharShell/                # DesktopWindowController, SystemMonitor, AppSettingsStore, MenuBarView
+  FloatingCharApp/                  # @main LSUIElement MenuBarExtra entrypoint
+Tests/
+  FloatingCharCoreTests/            # Deterministic unit tests
+  FloatingCharRendererTests/        # Headless GPU offscreen render & atlas cache tests
+  FloatingCharMediaTests/           # PNG/GIF/MOV fixture integration & error tests
+  FloatingCharShellTests/           # Window spec, occlusion filter, persistence & coordinator tests
+docs/                               # Shared engineering journal & architecture docs
+```

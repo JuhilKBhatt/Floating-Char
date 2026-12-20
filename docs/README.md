@@ -5,6 +5,7 @@ This directory holds both **project documentation** and the **shared engineering
 ## Contents
 
 - [`JOURNAL.md`](./JOURNAL.md) — Shared goals tracker, active roadmap, architectural decisions, and reverse-chronological progress log. Read before starting work and updated after completing milestones.
+- [`architecture-and-roadmap.md`](./architecture-and-roadmap.md) — Feature list, high-level system architecture diagram, and phased build roadmap.
 
 ## Documentation Conventions
 

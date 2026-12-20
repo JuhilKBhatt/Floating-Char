@@ -10,23 +10,22 @@
 ### MVP (v1.0)
 
 - **Media Sources**
-  - **Static photos**: PNG, JPEG, HEIC, WebP via `ImageIO` (downsampled once, uploaded to Metal, rendered exactly 1 frame, then idle at 0% CPU/GPU).
-  - **Animated GIFs**: Streaming frame decode via `CGImageSource` into reusable `MTLTexture` ring/double buffers; respects `kCGImagePropertyGIFUnclampedDelayTime` and clamps delays `< 0.02s` to `0.10s`.
-  - **Local videos**: MP4 and MOV via hardware-decoded `AVFoundation` (`AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerItemVideoOutput`) with seamless looping and zero-copy `CVMetalTextureCache` handoff.
+  - **Static photos**: PNG, JPEG, HEIC, WebP, TIFF, and AVIF via `ImageIO` (up to `4096 px`, 16-bit float Display P3 `.rgba16Float`, rendered exactly 1 frame, then idle at 0% CPU/GPU).
+  - **Animated GIFs**: Streaming off-main-thread frame decode via `GIFDecodeActor` / `CGImageSource` into a reusable 3-slot Display P3 `MTLTexture` ring buffer; respects `kCGImagePropertyGIFUnclampedDelayTime` and clamps delays `< 0.02s` to `0.10s`.
+  - **Local videos**: MP4 and MOV via hardware-decoded `AVFoundation` (`AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerItemVideoOutput`) with seamless looping and zero-copy `kCVPixelFormatType_64RGBAHalf` (`rgba16Float`) `CVMetalTextureCache` handoff.
   - **Graceful error handling**: Typed errors for missing, corrupt, zero-dimension, or unsupported media files without crashing.
 
-- **ASCII Visual Engine**
-  - **Character ramps**: Built-in presets (`Standard`, `Dense`, `Minimal`, `Blocks`) plus `Custom` ramp input.
-  - **Grid density**: Adjustable cell size / column density with font-aware aspect-ratio compensation.
-  - **Color modes**: `Monochrome / Tinted`, `Original Full Color`, and `Inverted`.
-  - **Tone controls**: Brightness, contrast, and gamma tuning applied inside the shader uniforms.
-  - **Scaling modes**: `Fit` and `Fill` aspect-ratio framing mapped cleanly per display resolution and backing scale factor.
+- **ASCII Visual Engine (v1.1 HD 10-Bit/16-Bit)**
+  - **Mipmapped 2D-array glyph atlas**: `64×128` per-glyph slices (`r8Unorm`, 7 mip levels, LRU-cached by ramp + font so resizing never rebuilds glyphs).
+  - **Character ramps & fonts**: Built-in presets (`Dense`, `Standard`, `Minimal`, `Blocks`, `Custom`) and monospace font picker (`Menlo`, `SF Mono`, `Monaco`, `Courier New`, `Andale Mono`).
+  - **Color depth & modes**: `10-Bit P3` (`.bgr10a2Unorm`, default), `16-Bit HDR` (`.rgba16Float` Extended P3), and `8-Bit sRGB`; modes for `Full Color` (default, per-pixel HD color + stroke-brightness lift), `Palette` (7 smooth 4-stop gradients), `Tinted`, `Monochrome`, and `Inverted`.
+  - **HD detail & tone controls**: Retina-aware density presets (`Ultra HD`, `HD`, `Balanced`, `Retro`), `Sharpness`, `Vibrancy (Saturation)`, `Ambient Underlay`, `Brightness`, `Contrast`, `Gamma`, and `Fit` / `Fill` scaling.
 
 - **Desktop Wallpaper Engine**
-  - **Per-display desktop windows**: One borderless `NSWindow` per connected `NSScreen` at `CGWindowLevelForKey(.desktopWindow)` (above system wallpaper, behind Finder desktop icons).
+  - **Per-display desktop windows**: One borderless `NSWindow` per connected `NSScreen` at `CGWindowLevelForKey(.desktopWindow) + 1` (above system wallpaper / `WallpaperAgent`, strictly below Finder desktop icons).
   - **Click-through & Space pinning**: `ignoresMouseEvents = true` and `collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]`.
   - **Dynamic display topology**: Handles hot-plug, unplug, resolution changes, and Retina scale updates via `NSApplication.didChangeScreenParametersNotification`.
-  - **On-demand rendering**: `MTKView` stays paused (`isPaused = true`) and draws only when a new frame arrives or visual parameters change.
+  - **Non-blocking on-demand rendering**: `MTKView` stays paused (`isPaused = true`) with `maxInFlightFrames = 2` GPU coalescing so rapid slider drags never stall the UI.
 
 - **Battery & Performance Governor (`PlaybackGovernor`)**
   - **Frame-rate capping**: Default `24–30 FPS` playback ceiling for animated media; zero timers for static photos.

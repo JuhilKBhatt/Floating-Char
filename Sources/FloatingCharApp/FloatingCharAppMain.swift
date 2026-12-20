@@ -2,23 +2,31 @@ import AppKit
 import FloatingCharShell
 import SwiftUI
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    let coordinator = WallpaperCoordinator()
+    lazy var settingsWindowController = SettingsWindowController(coordinator: coordinator)
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        coordinator.start()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        coordinator.shutdown()
     }
 }
 
 @main
 struct FloatingCharApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var coordinator = WallpaperCoordinator()
 
     var body: some Scene {
         MenuBarExtra("Floating-Char", systemImage: "textformat.abc") {
-            MenuBarView(coordinator: coordinator)
-                .onAppear {
-                    coordinator.start()
-                }
+            MenuBarView(
+                coordinator: appDelegate.coordinator,
+                onPopOut: { appDelegate.settingsWindowController.showInspector() }
+            )
         }
         .menuBarExtraStyle(.window)
     }

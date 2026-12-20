@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import FloatingCharCore
 
@@ -16,7 +17,22 @@ struct FloatingCharCoreTests {
         #expect(CharacterRamp.custom(" .#").glyphs == [" ", ".", "#"])
     }
 
-    @Test("ASCIIVisualConfig clamps out-of-range parameters")
+    @Test("Default config targets HD 10-bit P3 full color with sensible tuning")
+    func defaultHDConfig() {
+        let config = ASCIIVisualConfig()
+        #expect(config.colorMode == .fullColor)
+        #expect(config.colorDepth == .tenBit)
+        #expect(config.cellWidth == HDDensityPreset.hd.cellWidthPoints)
+        #expect(config.perPixelColor == true)
+        #expect(config.saturation > 1.0)
+        #expect(config.sharpness > 0.0)
+        #expect(config.backgroundBleed >= 0.0)
+        #expect(ColorPalette.allCases.count == 7)
+        #expect(ColorPalette.cyberpunk.code == 0)
+        #expect(ColorPalette.amber.code == 6)
+    }
+
+    @Test("ASCIIVisualConfig clamps out-of-range parameters including HD controls")
     func configClamping() {
         var config = ASCIIVisualConfig(
             ramp: .custom(""),
@@ -24,6 +40,9 @@ struct FloatingCharCoreTests {
             brightness: -5,
             contrast: 99,
             gamma: 0.01,
+            saturation: 10,
+            sharpness: -2,
+            backgroundBleed: 3,
             maxFPS: 120,
             fontName: ""
         )
@@ -31,12 +50,46 @@ struct FloatingCharCoreTests {
         #expect(config.brightness == ASCIIVisualConfig.brightnessRange.lowerBound)
         #expect(config.contrast == ASCIIVisualConfig.contrastRange.upperBound)
         #expect(config.gamma == ASCIIVisualConfig.gammaRange.lowerBound)
+        #expect(config.saturation == ASCIIVisualConfig.saturationRange.upperBound)
+        #expect(config.sharpness == ASCIIVisualConfig.sharpnessRange.lowerBound)
+        #expect(config.backgroundBleed == ASCIIVisualConfig.backgroundBleedRange.upperBound)
         #expect(config.maxFPS == ASCIIVisualConfig.fpsRange.upperBound)
         #expect(config.fontName == "Menlo-Regular")
         #expect(config.ramp.characters == CharacterRamp.standardCharacters)
 
+        config.cellWidth = 0.5
         config.maxFPS = 0
+        #expect(config.cellWidth == ASCIIVisualConfig.cellWidthRange.lowerBound)
         #expect(config.maxFPS == ASCIIVisualConfig.fpsRange.lowerBound)
+    }
+
+    @Test("ASCIIVisualConfig decodes legacy JSON missing new HD 10-bit fields")
+    func backwardCompatibleDecoding() throws {
+        let legacyJSON = """
+        {
+          "ramp": { "blocks": {} },
+          "cellWidth": 12,
+          "colorMode": "tinted",
+          "scalingMode": "fit",
+          "tintColor": { "red": 0.2, "green": 0.9, "blue": 0.4 },
+          "backgroundColor": { "red": 0, "green": 0, "blue": 0 },
+          "brightness": 0.1,
+          "contrast": 1.3,
+          "gamma": 1.0,
+          "maxFPS": 24,
+          "pauseOnLowPower": true,
+          "fontName": "Monaco"
+        }
+        """
+        let decoded = try JSONDecoder().decode(ASCIIVisualConfig.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.ramp == .blocks)
+        #expect(decoded.cellWidth == 12)
+        #expect(decoded.colorMode == .tinted)
+        #expect(decoded.colorDepth == .tenBit)
+        #expect(decoded.palette == .cyberpunk)
+        #expect(decoded.perPixelColor == true)
+        #expect(decoded.fontName == "Monaco")
+        #expect(decoded.pauseOnLowPower == true)
     }
 
     // MARK: - ASCIIGridCalculator
@@ -60,7 +113,6 @@ struct FloatingCharCoreTests {
 
     @Test("UV transform fits and fills mismatched aspect ratios accurately")
     func uvTransform() {
-        // 1:1 source inside 2:1 viewport
         let fit = ASCIIGridCalculator.uvTransform(
             sourceSize: CGSize(width: 100, height: 100),
             viewportSize: CGSize(width: 200, height: 100),
@@ -156,22 +208,17 @@ struct FloatingCharCoreTests {
     @Test("OcclusionCalculator computes exact union coverage without double-counting overlaps")
     func occlusionUnion() {
         let screen = CGRect(x: 0, y: 0, width: 1000, height: 1000)
-
-        // Two overlapping windows covering the same left half -> 0.5, not 1.0.
         let leftHalf = CGRect(x: 0, y: 0, width: 500, height: 1000)
         let frac = OcclusionCalculator.coverageFraction(screenFrame: screen, windowFrames: [leftHalf, leftHalf])
         #expect(abs(frac - 0.5) < 0.001)
         #expect(!OcclusionCalculator.isDisplayOccluded(screenFrame: screen, windowFrames: [leftHalf, leftHalf]))
 
-        // Left half + right half -> 1.0.
         let rightHalf = CGRect(x: 500, y: 0, width: 500, height: 1000)
         #expect(OcclusionCalculator.isDisplayOccluded(screenFrame: screen, windowFrames: [leftHalf, rightHalf]))
 
-        // Window 95% of screen -> occluded.
         let almostFull = CGRect(x: 0, y: 0, width: 950, height: 1000)
         #expect(OcclusionCalculator.isDisplayOccluded(screenFrame: screen, windowFrames: [almostFull]))
 
-        // Off-screen window -> 0.0.
         let offScreen = CGRect(x: 2000, y: 2000, width: 1000, height: 1000)
         #expect(OcclusionCalculator.coverageFraction(screenFrame: screen, windowFrames: [offScreen]) == 0)
     }

@@ -212,14 +212,14 @@ public struct RGBColor: Equatable, Hashable, Codable, Sendable {
 public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
     /// Cell width in display points (automatically multiplied by `backingScaleFactor` for Retina HD).
     public static let cellWidthRange: ClosedRange<Double> = 3.0...36.0
-    public static let brightnessRange: ClosedRange<Double> = -0.5...0.5
+    public static let brightnessRange: ClosedRange<Double> = -1.0...1.5
     public static let contrastRange: ClosedRange<Double> = 0.25...3.0
     public static let gammaRange: ClosedRange<Double> = 0.25...3.0
     public static let saturationRange: ClosedRange<Double> = 0.0...2.5
     public static let sharpnessRange: ClosedRange<Double> = 0.0...1.5
     public static let backgroundBleedRange: ClosedRange<Double> = 0.0...0.5
-    public static let fpsRange: ClosedRange<Double> = 1...30
-    public static let defaultMaxFPS: Double = 30
+    public static let fpsRange: ClosedRange<Double> = 1...120
+    public static let defaultMaxFPS: Double = 60
     public static let lowPowerMaxFPS: Double = 15
 
     public static let supportedFonts: [(id: String, label: String)] = [

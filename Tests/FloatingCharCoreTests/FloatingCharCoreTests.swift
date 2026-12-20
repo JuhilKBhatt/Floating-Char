@@ -267,4 +267,34 @@ struct FloatingCharCoreTests {
         #expect(decoded == fresh)
         #expect(builtIn.resolutionText == "3024×1964 · 2×")
     }
+
+    @Test("120Hz FPS range, widened brightness range, AppVersion, and Span layout math")
+    func highRefreshBrightnessAndSpanLayout() throws {
+        #expect(ASCIIVisualConfig.fpsRange == 1...120)
+        #expect(ASCIIVisualConfig.brightnessRange == -1.0...1.5)
+        #expect(AppVersion.marketing == "1.3.0")
+
+        var cfg = ASCIIVisualConfig(brightness: 1.2, maxFPS: 120)
+        #expect(cfg.brightness == 1.2)
+        #expect(cfg.maxFPS == 120)
+        cfg.brightness = 5.0
+        cfg.maxFPS = 240
+        #expect(cfg.brightness == 1.5)
+        #expect(cfg.maxFPS == 120)
+
+        let left = DisplayDescriptor(displayID: 1, uuid: "left", name: "Left", frame: CGRect(x: 0, y: 0, width: 1000, height: 1000), backingScaleFactor: 2, isMain: true)
+        let right = DisplayDescriptor(displayID: 2, uuid: "right", name: "Right", frame: CGRect(x: 1000, y: 0, width: 1000, height: 1000), backingScaleFactor: 2, isMain: false)
+        let union = DisplaySpanLayout.unionFrame(of: [left, right])
+        #expect(union == CGRect(x: 0, y: 0, width: 2000, height: 1000))
+
+        let leftRegion = DisplaySpanLayout.viewportRegion(for: left.frame, in: union)
+        let rightRegion = DisplaySpanLayout.viewportRegion(for: right.frame, in: union)
+        #expect(leftRegion == ViewportRegion(offsetU: 0.0, offsetV: 0.0, scaleU: 0.5, scaleV: 1.0))
+        #expect(rightRegion == ViewportRegion(offsetU: 0.5, offsetV: 0.0, scaleU: 0.5, scaleV: 1.0))
+
+        // Legacy DisplaySelectionConfig JSON missing wallpaperMode defaults to .mirror.
+        let legacySel = try JSONDecoder().decode(DisplaySelectionConfig.self, from: Data(#"{"mode":"manual","selectedDisplayUUIDs":["left"]}"#.utf8))
+        #expect(legacySel.wallpaperMode == .mirror)
+        #expect(legacySel.mode == .manual)
+    }
 }

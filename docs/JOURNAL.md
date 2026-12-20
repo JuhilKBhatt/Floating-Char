@@ -33,13 +33,22 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Key Decisions
 
-- **Native-first stack**: Prefer standard macOS frameworks (`AppKit`, `SwiftUI`, `AVFoundation`, `ImageIO`, `CoreGraphics`, `Metal` / `CoreText`) over third-party dependencies to keep the app small and efficient.
-- **Strict layer separation**: Keep Media Decoding and the ASCII Engine decoupled from `NSWindow` / UI code so every feature can be verified with deterministic automated tests.
-- **Mandatory tests**: No feature or bug fix is complete without automated test coverage passing cleanly.
+- **Swift 6 + SwiftPM modular layout (`macOS 14+`)**: Split into `FloatingCharCore` (pure math & playback governor), `FloatingCharMedia` (`ImageIO` + `AVFoundation` decoding), `FloatingCharRenderer` (Metal glyph-atlas pipeline), and `FloatingCharApp` (menu-bar `LSUIElement` app + per-screen desktop `NSWindow`s) so `swift test` runs fast and headless.
+- **Metal Glyph-Atlas Rendering (no CPU text layout)**: Pre-bake the character ramp once via `CoreText` into a Metal texture and map source media cells to glyphs in a single Metal shader pass on an on-demand (`isPaused = true`) `MTKView`. Static photos draw once (`0%` idle load).
+- **Zero-copy & bounded-RAM media decoding**: Bridge `AVFoundation` video `CVPixelBuffer`s directly to Metal via `CVMetalTextureCache`, and stream GIF frames via `CGImageSource` into reusable textures (clamping `< 20ms` GIF delays to `100ms`).
+- **Battery & Occlusion Governor**: Pause decoding/rendering on display sleep, screen lock, or `>= 95%` window occlusion (`CGWindowListCopyWindowInfo` bounds check, no Screen Recording permission needed), and throttle FPS in Low Power Mode (`24–30 FPS` normal cap, `<= 15 FPS` Low Power).
+- **Mandatory tests**: No feature or bug fix is complete without automated test coverage passing cleanly (including pure math/governor unit tests and headless offscreen Metal texture verification).
 
 ---
 
 ## Progress Log
+
+### 2026-12-20 — Architecture Decisions Formalized in `AGENTS.md`
+- **Completed**:
+  - Defined concrete macOS architecture in `AGENTS.md`: Swift 6 / SwiftPM 4-module split (`FloatingCharCore`, `FloatingCharMedia`, `FloatingCharRenderer`, `FloatingCharApp`), Metal glyph-atlas shader rendering, zero-copy `CVMetalTextureCache` video decoding, streaming `ImageIO` GIF buffers, desktop-level `NSWindow` setup, and `PlaybackGovernor` occlusion/battery throttling.
+  - Updated `.gitignore` with SwiftPM and Xcode build artifacts.
+- **Next**:
+  - Initialize `Package.swift` with targets and test suite, and implement `FloatingCharCore` (grid sizing, Rec. 709 luminance/ramp mapping, GIF timing normalizer, and `PlaybackGovernor`) with unit tests.
 
 ### 2026-12-20 — Repository & Shared Journal Setup
 - **Completed**:

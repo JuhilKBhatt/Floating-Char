@@ -6,22 +6,53 @@
 
 ---
 
+## Architecture & Technical Decisions
+
+### 1. Stack & Module Layout (Swift + SwiftPM)
+- Target **native macOS (macOS 14+, Swift 6)** with **zero external dependencies** unless strictly necessary.
+- Structure the codebase via Swift Package Manager (`Package.swift`) so core logic builds and runs fast via `swift test` without spinning up GUI windows:
+  - **`FloatingCharCore`**: Pure, deterministic domain logic — ASCII grid math, aspect-ratio fit/fill scaling, character ramps, luminance/color parameters, GIF frame-delay normalization, and playback throttling state machine (`PlaybackGovernor`).
+  - **`FloatingCharMedia`**: Media decoding (`ImageIO` for static photos & animated GIFs; `AVFoundation` for hardware-decoded video frames) producing GPU-ready pixel buffers/textures with graceful error handling.
+  - **`FloatingCharRenderer`**: Metal shader pipeline (`MTKView` + offscreen texture rendering for headless snapshot tests) and `CoreText` glyph-atlas generator.
+  - **`FloatingCharApp`**: Thin macOS menu-bar shell (`LSUIElement`, `AppKit` desktop `NSWindow` controller per `NSScreen`, and `SwiftUI` settings popover).
+
+### 2. GPU Rendering: Metal Glyph Atlas (Never Per-Frame CPU Text)
+- **Do NOT render live ASCII via CPU `String` construction, `SwiftUI.Text`, `NSTextView`, or per-frame `CoreText` layout.** Laying out tens of thousands of characters on the CPU at 30–60 FPS causes unacceptable CPU usage and battery drain.
+- **Pre-bake a Font Glyph Atlas**: Render the active monospace character ramp once into a 1D/2D `MTLTexture` using `CoreText` (rebuild only when font, cell metrics, or character ramp change).
+- **Single-Pass Metal Shader**: Each grid cell samples its source frame region in a Metal shader, computes Rec. 709 luminance (`0.2126 R + 0.7152 G + 0.0722 B`) plus optional cell tint color, maps luminance to the glyph index, and samples the glyph atlas texture in a single draw call.
+- **On-Demand Frame Driving**: Keep `MTKView` paused (`isPaused = true`) and trigger draws explicitly only when a new frame arrives or visual parameters change:
+  - **Static photos** render **exactly 1 frame** and sit at **0% idle CPU/GPU**.
+
+### 3. Zero-Copy & Bounded-Memory Media Pipeline
+- **Videos (`AVFoundation`)**: Decode on hardware media engines via `AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerItemVideoOutput` (`CVPixelBuffer`), bridging directly to Metal via `CVMetalTextureCache` (zero CPU pixel copies).
+- **Animated GIFs (`ImageIO`)**: Stream frames via `CGImageSource` into reusable `MTLTexture` ring/double buffers instead of decoding entire large GIFs into RAM upfront. Respect `kCGImagePropertyGIFUnclampedDelayTime` (clamping delays `< 0.02s` to `0.10s` per standard GIF timing convention).
+- **Static Photos (`ImageIO`)**: Downsample/decode via `CGImageSource`, upload once to a Metal texture, draw once, and release transient CPU buffers.
+
+### 4. Desktop Wallpaper Windowing (`AppKit`)
+- Run as a menu-bar agent app (`LSUIElement = true`, no Dock icon clutter).
+- Manage one borderless `NSWindow` per connected `NSScreen` (`NSApplication.didChangeScreenParametersNotification`):
+  - `level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))` (above system wallpaper, behind Finder desktop icons).
+  - `ignoresMouseEvents = true` (pass all clicks/drags through to Finder).
+  - `collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]`.
+
+### 5. Battery, Thermal & Occlusion Governor (`PlaybackGovernor`)
+- Treat battery life as a hard architectural constraint:
+  - **Static Media**: Stop all playback timers after rendering the initial frame.
+  - **System Events**: Immediately pause decoding and rendering on display sleep (`NSWorkspace.screensDidSleepNotification`) and screen lock.
+  - **Desktop Occlusion**: Poll on-screen window bounds at low frequency (e.g., 1 Hz via `CGWindowListCopyWindowInfo(.optionOnScreenOnly, ...)` — requires **no** Screen Recording permission) and pause per-display rendering whenever a fullscreen or maximized window covers `>= 95%` of that screen.
+  - **Frame Rate & Low Power Mode**: Default playback cap of `24–30 FPS`; automatically throttle to `<= 15 FPS` (or pause if user-configured) when `ProcessInfo.processInfo.isLowPowerModeEnabled` is active.
+
+---
+
 ## Core Engineering Guidelines
 
 ### 1. Clean, Minimal Code
-- Favor simple, readable, idiomatic code over clever or deeply layered abstractions.
+- Favor simple, readable, idiomatic Swift over clever or deeply layered abstractions.
 - Do not introduce speculative interfaces, unused configuration hooks, or dead code.
-- Prefer native macOS / standard frameworks (e.g., `AppKit`, `SwiftUI`, `AVFoundation`, `ImageIO`, `CoreGraphics`, `Metal` / `CoreText`) over third-party dependencies unless an external package clearly saves significant complexity.
-- Keep responsibilities separated:
-  - **Media Decoding**: Extracting frames and timing from static images, animated GIFs, and video streams.
-  - **ASCII Engine**: Luminance/color sampling, aspect-ratio cell scaling, and character-ramp mapping (pure, deterministic, and UI-independent).
-  - **Desktop Renderer & App Shell**: macOS desktop-level `NSWindow` management (multi-display, Spaces), playback loop, and menu bar / preferences UI.
-- Handle invalid, corrupt, or unsupported media gracefully without crashing.
+- Handle invalid, corrupt, zero-dimension, or unsupported media files gracefully with typed errors without crashing.
 
-### 2. Live Background Performance
-- Because a live desktop background runs continuously, treat CPU, GPU, memory, and battery impact as first-class constraints.
-- Reuse frame/character buffers inside tight playback loops instead of allocating per frame.
-- Cap frame rates sensibly (matching source media FPS or user limits) and pause or throttle rendering when displays sleep, the session locks, or the desktop is not visible.
+### 2. Allocation Discipline
+- Reuse `CVMetalTextureCache`, `MTLTexture` buffers, and uniform structs inside playback loops — zero heap allocations on the per-frame hot path.
 
 ---
 

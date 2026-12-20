@@ -52,14 +52,7 @@ public final class WallpaperCoordinator: ObservableObject {
                 syncPlaybackState()
             }
 
-            if oldValue.colorDepth != config.colorDepth, currentMediaKind == .photo, let url = currentMediaURL {
-                Task { [weak self] in
-                    await self?.loadMedia(from: url, persistSelection: false)
-                }
-                return
-            }
-
-            scheduleRedraw()
+            redrawCurrentFrameNow(allDisplays: true)
         }
     }
 
@@ -91,7 +84,6 @@ public final class WallpaperCoordinator: ObservableObject {
     private var playbackTimer: Timer?
     private var activeTimerInterval: TimeInterval = 0
     private var saveWorkItem: DispatchWorkItem?
-    private var redrawScheduled = false
     private var loadGeneration: UInt64 = 0
     private var hasStarted = false
 
@@ -135,7 +127,7 @@ public final class WallpaperCoordinator: ObservableObject {
                     self.governor.inputs.connectedDisplayIDs = ids
                     self.systemMonitor.updateTrackedDisplays(ids)
                     self.syncPlaybackState()
-                    self.scheduleRedraw()
+                    self.redrawCurrentFrameNow(allDisplays: true)
                 }
             }
         }
@@ -148,11 +140,16 @@ public final class WallpaperCoordinator: ObservableObject {
         systemMonitor.onChange = { [weak self] state in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                let previouslyOccluded = self.governor.inputs.occludedDisplayIDs
                 self.governor.inputs.isDisplayAsleep = state.isDisplayAsleep
                 self.governor.inputs.isScreenLocked = state.isScreenLocked
                 self.governor.inputs.isLowPowerMode = state.isLowPowerMode
                 self.governor.inputs.occludedDisplayIDs = state.occludedDisplayIDs
                 self.syncPlaybackState()
+                let newlyVisible = previouslyOccluded.subtracting(state.occludedDisplayIDs)
+                if !newlyVisible.isEmpty {
+                    self.redrawCurrentFrameNow(allDisplays: true)
+                }
             }
         }
         systemMonitor.start(trackedDisplayIDs: windowController?.connectedDisplayIDs ?? [])
@@ -325,7 +322,7 @@ public final class WallpaperCoordinator: ObservableObject {
                         from: url,
                         device: sendableDevice.device,
                         maxPixelDimension: StaticPhotoLoader.defaultMaxPixelDimension,
-                        preferDeepColor: preferDeep
+                        preferDeepColor: true
                     ))
                 }.value
                 let texture = wrappedTexture.texture
@@ -342,7 +339,7 @@ public final class WallpaperCoordinator: ObservableObject {
                 if persistSelection { settingsStore.saveMediaURL(url) }
                 isLoadingMedia = false
                 syncPlaybackState()
-                drawTextureNow(texture)
+                drawTextureNow(texture, allDisplays: true)
 
             case .gif:
                 let actor = try await Task.detached(priority: .userInitiated) {
@@ -425,15 +422,9 @@ public final class WallpaperCoordinator: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: item)
     }
 
-    private func scheduleRedraw() {
-        guard !redrawScheduled else { return }
-        redrawScheduled = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.redrawScheduled = false
-            if let texture = self.staticTexture ?? self.currentGIFTexture ?? self.videoProvider?.currentTexture {
-                self.drawTextureNow(texture)
-            }
+    private func redrawCurrentFrameNow(allDisplays: Bool) {
+        if let texture = staticTexture ?? currentGIFTexture ?? videoProvider?.currentTexture {
+            drawTextureNow(texture, allDisplays: allDisplays)
         }
     }
 
@@ -498,24 +489,33 @@ public final class WallpaperCoordinator: ObservableObject {
                 guard gen == self.loadGeneration, let frame, self.decision.shouldAnimate else { return }
                 self.currentGIFTexture = frame.texture
                 self.nextGIFFrameDeadline = ProcessInfo.processInfo.systemUptime + frame.delay
-                self.drawTextureNow(frame.texture)
+                self.drawTextureNow(frame.texture, allDisplays: false)
             }
         case .video:
             if let texture = videoProvider?.copyLatestFrame() {
-                drawTextureNow(texture)
+                drawTextureNow(texture, allDisplays: false)
             }
         }
     }
 
-    private func drawTextureNow(_ texture: MTLTexture) {
+    private func drawTextureNow(_ texture: MTLTexture, allDisplays: Bool = true) {
         drawCount += 1
         guard let windowController else { return }
-        let activeIDs = governor.activeDisplayIDs
-        windowController.draw(
-            sourceTexture: texture,
-            config: config,
-            activeDisplayIDs: activeIDs.isEmpty ? nil : activeIDs
-        )
+        if allDisplays {
+            windowController.draw(
+                sourceTexture: texture,
+                config: config,
+                activeDisplayIDs: nil
+            )
+        } else {
+            let activeIDs = governor.activeDisplayIDs
+            guard !activeIDs.isEmpty else { return }
+            windowController.draw(
+                sourceTexture: texture,
+                config: config,
+                activeDisplayIDs: activeIDs
+            )
+        }
     }
 
     private func releaseCurrentMedia() {

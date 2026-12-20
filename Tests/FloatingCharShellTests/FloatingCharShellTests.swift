@@ -1,8 +1,10 @@
 import AppKit
 import CoreGraphics
 import FloatingCharCore
+import FloatingCharRenderer
 import Foundation
 import ImageIO
+import Metal
 import Testing
 import UniformTypeIdentifiers
 @testable import FloatingCharShell
@@ -156,6 +158,106 @@ struct FloatingCharShellTests {
 
         coordinator.toggleUserPause()
         #expect(!coordinator.isUserPaused)
+        coordinator.shutdown()
+    }
+
+    @Test("Changing config settings updates live DesktopWindowController CAMetalLayer drawables")
+    @MainActor
+    func liveDrawableUpdatesAcrossSettingChanges() throws {
+        let renderer = try ASCIIRenderer()
+        let controller = DesktopWindowController(renderer: renderer, framebufferOnly: false)
+        defer { controller.closeAll() }
+
+        guard let displayID = controller.connectedDisplayIDs.sorted().first else {
+            return
+        }
+
+        // Solid white 16x16 source texture so tinted/inverted modes produce unmistakable pixel colors.
+        let srcDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 16, height: 16, mipmapped: false)
+        srcDesc.usage = [.shaderRead]
+        srcDesc.storageMode = .shared
+        let source = try #require(renderer.device.makeTexture(descriptor: srcDesc))
+        let whiteBytes = [UInt8](repeating: 255, count: 16 * 16 * 4)
+        source.replace(region: MTLRegionMake2D(0, 0, 16, 16), mipmapLevel: 0, withBytes: whiteBytes, bytesPerRow: 16 * 4)
+
+        func avgBGR10A2(_ texture: MTLTexture) -> (r: Double, g: Double, b: Double) {
+            let step = max(1, texture.width / 32)
+            let sampleCols = texture.width / step
+            let sampleRows = texture.height / step
+            var words = [UInt32](repeating: 0, count: texture.width * texture.height)
+            texture.getBytes(&words, bytesPerRow: texture.width * 4, from: MTLRegionMake2D(0, 0, texture.width, texture.height), mipmapLevel: 0)
+            var sumR = 0.0, sumG = 0.0, sumB = 0.0
+            var count = 0.0
+            for ry in 0..<sampleRows {
+                for rx in 0..<sampleCols {
+                    let w = words[(ry * step) * texture.width + (rx * step)]
+                    sumB += Double(w & 0x3FF) / 1023.0
+                    sumG += Double((w >> 10) & 0x3FF) / 1023.0
+                    sumR += Double((w >> 20) & 0x3FF) / 1023.0
+                    count += 1.0
+                }
+            }
+            return (sumR / count, sumG / count, sumB / count)
+        }
+
+        // Frame 1: Coral Red tint
+        let redConfig = ASCIIVisualConfig(ramp: .blocks, cellWidth: 10, colorMode: .tinted, colorDepth: .tenBit, tintColor: .coralRed, backgroundColor: .black, backgroundBleed: 0)
+        controller.draw(sourceTexture: source, config: redConfig, waitUntilCompleted: true)
+        let tex1 = try #require(controller.lastPresentedTextures[displayID])
+        let avg1 = avgBGR10A2(tex1)
+        #expect(avg1.r > avg1.b * 2.0)
+
+        // Frame 2: Electric Cyan tint
+        let cyanConfig = ASCIIVisualConfig(ramp: .blocks, cellWidth: 10, colorMode: .tinted, colorDepth: .tenBit, tintColor: .electricCyan, backgroundColor: .black, backgroundBleed: 0)
+        controller.draw(sourceTexture: source, config: cyanConfig, waitUntilCompleted: true)
+        let tex2 = try #require(controller.lastPresentedTextures[displayID])
+        let avg2 = avgBGR10A2(tex2)
+        #expect(avg2.b > avg2.r * 2.0)
+        #expect(avg2.g > avg2.r * 2.0)
+
+        // Frame 3: Inverted on white input -> dark background/empty glyphs
+        let invConfig = ASCIIVisualConfig(ramp: .blocks, cellWidth: 10, colorMode: .inverted, colorDepth: .tenBit, tintColor: .white, backgroundColor: .black, backgroundBleed: 0)
+        controller.draw(sourceTexture: source, config: invConfig, waitUntilCompleted: true)
+        let tex3 = try #require(controller.lastPresentedTextures[displayID])
+        let avg3 = avgBGR10A2(tex3)
+        #expect(avg3.r < 0.1 && avg3.g < 0.1 && avg3.b < 0.1)
+    }
+
+    @Test("Mutating WallpaperCoordinator config synchronously triggers redraws on every edit")
+    @MainActor
+    func coordinatorConfigChangesTriggerRedraw() async throws {
+        let suiteName = "FloatingCharRedrawTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempPNG = FileManager.default.temporaryDirectory.appendingPathComponent("fc-redraw-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: tempPNG) }
+
+        var pixels = [UInt8](repeating: 220, count: 8 * 8 * 4)
+        let space = CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let ctx = try #require(CGContext(data: &pixels, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32, space: space, bitmapInfo: info))
+        let img = try #require(ctx.makeImage())
+        let dest = try #require(CGImageDestinationCreateWithURL(tempPNG as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, img, nil)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let coordinator = WallpaperCoordinator(settingsStore: AppSettingsStore(defaults: defaults), attachDesktopWindows: false)
+        await coordinator.loadMedia(from: tempPNG, persistSelection: false)
+        #expect(coordinator.drawCount == 1)
+
+        coordinator.config.cellWidth = 12
+        #expect(coordinator.drawCount == 2)
+
+        coordinator.config.colorMode = .palette
+        #expect(coordinator.drawCount == 3)
+
+        coordinator.config.colorDepth = .eightBit
+        #expect(coordinator.drawCount == 4)
+
+        coordinator.applyPreset(.sunset)
+        #expect(coordinator.drawCount == 5)
+
         coordinator.shutdown()
     }
 }

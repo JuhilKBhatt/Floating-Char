@@ -45,6 +45,15 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Progress Log
 
+### 2026-12-20 — Fixed Live Settings Redraw (`MTKView.currentDrawable` → `CAMetalLayer`)
+- **Root Cause**: With `MTKView.isPaused = true` and `enableSetNeedsDisplay = false`, reading `MTKView.currentDrawable` outside `-[MTKView draw]` returned the exact same cached first `CAMetalDrawable` forever (even after `releaseDrawables()`), freezing the desktop on Frame #1 whenever UI settings changed.
+- **Completed** (`fix/live-settings-redraw`):
+  - Replaced `MTKView` in `DesktopWindowController` with a layer-hosted `DesktopMetalView` backed directly by a triple-buffered `CAMetalLayer`, acquiring fresh drawables via `metalLayer.nextDrawable()` on every on-demand draw pass.
+  - Updated `WallpaperCoordinator` so explicit setting edits, media loads, screen changes, and un-occlusion events redraw synchronously on all connected displays (`allDisplays: true`), while background animation ticks still skip `>= 95%`-occluded screens.
+  - Seeded an initial `CGImage` texture in `VideoFrameProvider.init` via `AVAssetImageGenerator` so editing settings while a video is paused or occluded still redraws immediately.
+  - Removed redundant photo disk-reload on `colorDepth` switches (always decode photos in `.rgba16Float` P3) and synced `customRampText` in `MenuBarView` when presets/defaults change.
+  - Added live `CAMetalLayer` drawable pixel-readback regression test (Red → Cyan → Inverted) and synchronous config-edit redraw test. **25/25 tests passing.**
+
 ### 2026-12-20 — v1.1 HD Retina 2D-Array Atlas, 10-Bit/16-Bit Color & Responsive UI
 - **Completed** (`feature/hd-10bit-responsive-ui`):
   - **Core (`ASCIIConfig`)**: Added `ColorDepth` (`tenBit` P3 default, `sixteenBitHDR` Extended P3, `eightBit`), `ColorPalette` (7 smooth 4-stop gradients), `HDDensityPreset` (`ultraHD`–`retro`, `3–36 pt`), `saturation`, `sharpness`, `backgroundBleed`, `perPixelColor`, `supportedFonts`, and backward-compatible `Codable` decoding. Defaulted to `Full Color`, `10-Bit P3`, `Dense` ramp, `HD (7 pt)`, `gamma = 1.25`, `saturation = 1.25`, `sharpness = 0.50`, `backgroundBleed = 0.16`.

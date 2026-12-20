@@ -3,23 +3,83 @@ import CoreGraphics
 import FloatingCharCore
 import FloatingCharRenderer
 import Metal
-import MetalKit
 import QuartzCore
 
-/// Manages one borderless, click-through desktop `NSWindow` and on-demand 10-bit/16-bit
-/// `MTKView` per `NSScreen` with non-blocking in-flight frame coalescing.
+/// Layer-hosted `NSView` backed directly by a triple-buffered `CAMetalLayer`.
+/// Unlike `MTKView.currentDrawable` (which caches a single zombie drawable when `isPaused = true`),
+/// calling `metalLayer.nextDrawable()` acquires a fresh drawable on every on-demand render pass.
+@MainActor
+final class DesktopMetalView: NSView {
+    let metalLayer = CAMetalLayer()
+
+    override var isOpaque: Bool { true }
+
+    init(
+        frame: CGRect,
+        device: MTLDevice,
+        backingScaleFactor: CGFloat,
+        colorDepth: ColorDepth,
+        framebufferOnly: Bool
+    ) {
+        super.init(frame: frame)
+        let scale = max(1.0, backingScaleFactor)
+        metalLayer.device = device
+        metalLayer.maximumDrawableCount = 3
+        metalLayer.allowsNextDrawableTimeout = true
+        metalLayer.displaySyncEnabled = true
+        metalLayer.isOpaque = true
+        metalLayer.framebufferOnly = framebufferOnly
+        metalLayer.contentsScale = scale
+        metalLayer.frame = CGRect(origin: .zero, size: frame.size)
+        metalLayer.drawableSize = CGSize(width: frame.width * scale, height: frame.height * scale)
+        applyColorDepth(colorDepth)
+
+        self.layer = metalLayer
+        self.wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    func updateGeometry(frame: CGRect, backingScaleFactor: CGFloat) {
+        let scale = max(1.0, backingScaleFactor)
+        self.frame = CGRect(origin: .zero, size: frame.size)
+        metalLayer.frame = CGRect(origin: .zero, size: frame.size)
+        metalLayer.contentsScale = scale
+        metalLayer.drawableSize = CGSize(width: frame.width * scale, height: frame.height * scale)
+    }
+
+    func applyColorDepth(_ depth: ColorDepth) {
+        metalLayer.pixelFormat = ASCIIRenderer.pixelFormat(for: depth)
+        switch depth {
+        case .tenBit:
+            metalLayer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
+            metalLayer.wantsExtendedDynamicRangeContent = false
+        case .sixteenBitHDR:
+            metalLayer.colorspace = CGColorSpace(name: CGColorSpace.extendedDisplayP3)
+            metalLayer.wantsExtendedDynamicRangeContent = true
+        case .eightBit:
+            metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+            metalLayer.wantsExtendedDynamicRangeContent = false
+        }
+    }
+}
+
+/// Manages one borderless, click-through desktop `NSWindow` and layer-hosted `DesktopMetalView`
+/// per `NSScreen` with non-blocking in-flight frame coalescing.
 @MainActor
 public final class DesktopWindowController: NSObject {
     private final class ScreenEntry {
         var spec: ScreenWindowSpec
         let window: NSWindow
-        let mtkView: MTKView
+        let metalView: DesktopMetalView
         var currentColorDepth: ColorDepth
 
-        init(spec: ScreenWindowSpec, window: NSWindow, mtkView: MTKView, colorDepth: ColorDepth) {
+        init(spec: ScreenWindowSpec, window: NSWindow, metalView: DesktopMetalView, colorDepth: ColorDepth) {
             self.spec = spec
             self.window = window
-            self.mtkView = mtkView
+            self.metalView = metalView
             self.currentColorDepth = colorDepth
         }
     }
@@ -31,6 +91,7 @@ public final class DesktopWindowController: NSObject {
     }
 
     private let renderer: ASCIIRenderer
+    private let framebufferOnly: Bool
     private var entries: [CGDirectDisplayID: ScreenEntry] = [:]
     private nonisolated(unsafe) var screenObserver: NSObjectProtocol?
 
@@ -38,13 +99,17 @@ public final class DesktopWindowController: NSObject {
     private var inFlightCount = 0
     private var pendingDraw: PendingDraw?
 
+    /// Retains the most recently presented drawable texture per display (used by tests when `framebufferOnly == false`).
+    internal private(set) var lastPresentedTextures: [CGDirectDisplayID: MTLTexture] = [:]
+
     public var onScreensChanged: ((Set<CGDirectDisplayID>) -> Void)?
     public var connectedDisplayIDs: Set<CGDirectDisplayID> {
         Set(entries.keys)
     }
 
-    public init(renderer: ASCIIRenderer) {
+    public init(renderer: ASCIIRenderer, framebufferOnly: Bool = true) {
         self.renderer = renderer
+        self.framebufferOnly = framebufferOnly
         super.init()
         reconcileScreens()
         screenObserver = NotificationCenter.default.addObserver(
@@ -82,6 +147,7 @@ public final class DesktopWindowController: NSObject {
             entries[id]?.window.orderOut(nil)
             entries[id]?.window.close()
             entries.removeValue(forKey: id)
+            lastPresentedTextures.removeValue(forKey: id)
         }
 
         for spec in diff.toUpdate {
@@ -91,10 +157,7 @@ public final class DesktopWindowController: NSObject {
             entry.window.level = NSWindow.Level(rawValue: spec.windowLevel)
             entry.window.ignoresMouseEvents = spec.ignoresMouseEvents
             entry.window.collectionBehavior = NSWindow.CollectionBehavior(rawValue: spec.collectionBehaviorRawValue)
-            entry.mtkView.drawableSize = CGSize(
-                width: spec.frame.width * spec.backingScaleFactor,
-                height: spec.frame.height * spec.backingScaleFactor
-            )
+            entry.metalView.updateGeometry(frame: spec.frame, backingScaleFactor: spec.backingScaleFactor)
         }
 
         for spec in diff.toAdd {
@@ -106,15 +169,15 @@ public final class DesktopWindowController: NSObject {
         onScreensChanged?(connectedDisplayIDs)
     }
 
-    /// Explicitly triggers a non-blocking, Retina-aware draw on each visible display.
-    /// When `maxInFlightFrames` is already active (e.g., rapid 120 Hz slider drags),
-    /// coalesces into `pendingDraw` so `MTKView.currentDrawable` never freezes the UI.
+    /// Explicitly triggers a non-blocking, Retina-aware draw on each targeted display.
+    /// Acquires a fresh `CAMetalDrawable` via `metalLayer.nextDrawable()` on every draw pass.
     public func draw(
         sourceTexture: MTLTexture,
         config: ASCIIVisualConfig,
-        activeDisplayIDs: Set<CGDirectDisplayID>? = nil
+        activeDisplayIDs: Set<CGDirectDisplayID>? = nil,
+        waitUntilCompleted: Bool = false
     ) {
-        if inFlightCount >= Self.maxInFlightFrames {
+        if !waitUntilCompleted && inFlightCount >= Self.maxInFlightFrames {
             pendingDraw = PendingDraw(
                 sourceTexture: sourceTexture,
                 config: config,
@@ -131,13 +194,15 @@ public final class DesktopWindowController: NSObject {
                 continue
             }
             if entry.currentColorDepth != config.colorDepth {
-                applyColorDepth(config.colorDepth, to: entry.mtkView)
+                entry.metalView.applyColorDepth(config.colorDepth)
                 entry.currentColorDepth = config.colorDepth
             }
-            guard let passDescriptor = entry.mtkView.currentRenderPassDescriptor,
-                  let drawable = entry.mtkView.currentDrawable else {
+            guard let drawable = entry.metalView.metalLayer.nextDrawable() else {
                 continue
             }
+
+            let passDescriptor = MTLRenderPassDescriptor()
+            passDescriptor.colorAttachments[0].texture = drawable.texture
             passDescriptor.colorAttachments[0].loadAction = .clear
             passDescriptor.colorAttachments[0].storeAction = .store
             passDescriptor.colorAttachments[0].clearColor = MTLClearColor(
@@ -149,16 +214,17 @@ public final class DesktopWindowController: NSObject {
 
             inFlightCount += 1
             submitted += 1
+            lastPresentedTextures[displayID] = drawable.texture
             do {
                 try renderer.render(
                     sourceTexture: sourceTexture,
                     renderPassDescriptor: passDescriptor,
                     drawable: drawable,
-                    viewportSize: entry.mtkView.drawableSize,
+                    viewportSize: entry.metalView.metalLayer.drawableSize,
                     backingScaleFactor: entry.spec.backingScaleFactor,
                     outputPixelFormat: targetFormat,
                     config: config,
-                    waitUntilCompleted: false,
+                    waitUntilCompleted: waitUntilCompleted,
                     completion: { [weak self] in
                         Task { @MainActor [weak self] in
                             self?.handleFrameCompleted()
@@ -194,6 +260,7 @@ public final class DesktopWindowController: NSObject {
             screenObserver = nil
         }
         pendingDraw = nil
+        lastPresentedTextures.removeAll()
         for entry in entries.values {
             entry.window.orderOut(nil)
             entry.window.close()
@@ -216,38 +283,17 @@ public final class DesktopWindowController: NSObject {
         window.isOpaque = true
         window.hasShadow = false
 
-        let mtkView = MTKView(frame: CGRect(origin: .zero, size: spec.frame.size), device: renderer.device)
-        mtkView.autoresizingMask = [.width, .height]
-        mtkView.framebufferOnly = true
-        // Strictly on-demand rendering: static photos draw once and sit at 0% idle CPU/GPU.
-        mtkView.isPaused = true
-        mtkView.enableSetNeedsDisplay = false
-        mtkView.drawableSize = CGSize(
-            width: spec.frame.width * spec.backingScaleFactor,
-            height: spec.frame.height * spec.backingScaleFactor
+        let metalView = DesktopMetalView(
+            frame: spec.frame,
+            device: renderer.device,
+            backingScaleFactor: spec.backingScaleFactor,
+            colorDepth: colorDepth,
+            framebufferOnly: framebufferOnly
         )
-        applyColorDepth(colorDepth, to: mtkView)
+        metalView.autoresizingMask = [.width, .height]
 
-        window.contentView = mtkView
-        return ScreenEntry(spec: spec, window: window, mtkView: mtkView, colorDepth: colorDepth)
-    }
-
-    private func applyColorDepth(_ depth: ColorDepth, to mtkView: MTKView) {
-        mtkView.colorPixelFormat = ASCIIRenderer.pixelFormat(for: depth)
-        if let metalLayer = mtkView.layer as? CAMetalLayer {
-            metalLayer.allowsNextDrawableTimeout = true
-            switch depth {
-            case .tenBit:
-                metalLayer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
-                metalLayer.wantsExtendedDynamicRangeContent = false
-            case .sixteenBitHDR:
-                metalLayer.colorspace = CGColorSpace(name: CGColorSpace.extendedDisplayP3)
-                metalLayer.wantsExtendedDynamicRangeContent = true
-            case .eightBit:
-                metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-                metalLayer.wantsExtendedDynamicRangeContent = false
-            }
-        }
+        window.contentView = metalView
+        return ScreenEntry(spec: spec, window: window, metalView: metalView, colorDepth: colorDepth)
     }
 
     static func displayID(for screen: NSScreen) -> CGDirectDisplayID? {

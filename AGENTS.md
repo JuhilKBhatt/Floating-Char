@@ -20,7 +20,7 @@
 - **Do NOT render live ASCII via CPU `String` construction, `SwiftUI.Text`, `NSTextView`, or per-frame `CoreText` layout.** Laying out tens of thousands of characters on the CPU at 30–60 FPS causes unacceptable CPU usage and battery drain.
 - **Pre-bake a Font Glyph Atlas**: Render the active monospace character ramp once into a 1D/2D `MTLTexture` using `CoreText` (rebuild only when font, cell metrics, or character ramp change).
 - **Single-Pass Metal Shader**: Each grid cell samples its source frame region in a Metal shader, computes Rec. 709 luminance (`0.2126 R + 0.7152 G + 0.0722 B`) plus optional cell tint color, maps luminance to the glyph index, and samples the glyph atlas texture in a single draw call.
-- **On-Demand Frame Driving**: Keep `MTKView` paused (`isPaused = true`) and trigger draws explicitly only when a new frame arrives or visual parameters change:
+- **On-Demand Frame Driving**: Use a layer-hosted `CAMetalLayer` view (`DesktopMetalView`) calling `metalLayer.nextDrawable()` explicitly only when a new frame arrives or visual parameters change (avoid `MTKView.currentDrawable` when `isPaused = true`, which caches a stale drawable across draws):
   - **Static photos** render **exactly 1 frame** and sit at **0% idle CPU/GPU**.
 
 ### 3. Zero-Copy & Bounded-Memory Media Pipeline

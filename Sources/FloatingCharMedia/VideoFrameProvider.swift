@@ -25,7 +25,7 @@ public final class VideoFrameProvider {
     public private(set) var isPlaying: Bool = false
     public private(set) var loopCount: Int = 0
 
-    private static nonisolated func loadVideoMetadata(from url: URL) async throws -> (fps: Float, duration: CMTime) {
+    private static nonisolated func loadVideoMetadata(from url: URL) async throws -> (fps: Float, duration: CMTime, isDeepColorSource: Bool) {
         let asset = AVURLAsset(url: url)
         let tracks: [AVAssetTrack]
         do {
@@ -42,7 +42,29 @@ public final class VideoFrameProvider {
         let rawDuration = (trackRange?.duration.isNumeric == true && (trackRange?.duration.seconds ?? 0) > 0)
             ? trackRange!.duration
             : assetDuration
-        return (fps > 0 ? fps : 30, rawDuration)
+
+        let formats = (try? await videoTrack.load(.formatDescriptions)) ?? []
+        let isDeep = formats.contains { desc in
+            if let exts = CMFormatDescriptionGetExtensions(desc) as? [String: Any] {
+                if let depth = (exts[kCMFormatDescriptionExtension_Depth as String] as? NSNumber)?.intValue, depth > 24, depth != 32 {
+                    return true
+                }
+                if let transfer = exts[kCMFormatDescriptionExtension_TransferFunction as String] as? String,
+                   transfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String)
+                    || transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String) {
+                    return true
+                }
+                if let fullRangeDepth = (exts["BitsPerComponent"] as? NSNumber)?.intValue, fullRangeDepth > 8 {
+                    return true
+                }
+            }
+            let subType = CMFormatDescriptionGetMediaSubType(desc)
+            // ProRes 422/4444 and 10-bit HEVC Main10 often report subType 'apch'/'apcn'/'ap4h'.
+            return subType == kCMVideoCodecType_AppleProRes422HQ
+                || subType == kCMVideoCodecType_AppleProRes4444
+                || subType == kCMVideoCodecType_AppleProRes4444XQ
+        }
+        return (fps > 0 ? fps : 30, rawDuration, isDeep)
     }
 
     private static nonisolated func loadInitialCGImage(from url: URL) async -> CGImage? {
@@ -67,8 +89,9 @@ public final class VideoFrameProvider {
             item.forwardPlaybackEndTime = metadata.duration
         }
 
-        let cvFormat: OSType = preferDeepColor ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_32BGRA
-        let metalFormat: MTLPixelFormat = preferDeepColor ? .rgba16Float : .bgra8Unorm
+        let useDeepOutput = preferDeepColor && metadata.isDeepColorSource
+        let cvFormat: OSType = useDeepOutput ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_32BGRA
+        let metalFormat: MTLPixelFormat = useDeepOutput ? .rgba16Float : .bgra8Unorm
 
         let outputAttributes: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: cvFormat,
@@ -103,7 +126,7 @@ public final class VideoFrameProvider {
 
         // Seed an immediate frame texture so editing settings while paused/occluded still redraws.
         if let cgImage = initialCGImage {
-            if preferDeepColor, let deepTex = try? StaticPhotoLoader.makeRGBA16FloatTexture(from: cgImage, device: device) {
+            if useDeepOutput, let deepTex = try? StaticPhotoLoader.makeRGBA16FloatTexture(from: cgImage, device: device) {
                 self.currentTexture = deepTex
             } else {
                 self.currentTexture = try? StaticPhotoLoader.makeRGBATexture(from: cgImage, device: device)

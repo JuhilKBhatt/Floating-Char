@@ -168,7 +168,7 @@ struct FloatingCharMediaTests {
         #expect(af1.index == 1)
     }
 
-    @Test("VideoFrameProvider opens MOV and zero-copy wraps 16-bit half-float CVPixelBuffer via CVMetalTextureCache")
+    @Test("VideoFrameProvider uses zero-copy BGRA8 for 8-bit H.264 sources to minimize bandwidth")
     @MainActor
     func videoFrameProviderZeroCopy() async throws {
         let dir = try makeTempDir()
@@ -196,7 +196,52 @@ struct FloatingCharMediaTests {
         let tex = try #require(gotTexture)
         #expect(tex.width == 32)
         #expect(tex.height == 32)
-        #expect(tex.pixelFormat == .rgba16Float)
+        #expect(tex.pixelFormat == .bgra8Unorm)
+    }
+
+    @Test("MediaPreEncoder bakes GIF and MOV into GPU-private RAMFrameBanks that render offscreen")
+    func mediaPreEncoderRAMBanks() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let gifURL = dir.appendingPathComponent("bake.gif")
+        let movURL = dir.appendingPathComponent("bake.mov")
+        try writeAnimatedGIF(to: gifURL)
+        try await writeTinyMOV(to: movURL)
+
+        let renderer = try ASCIIRenderer()
+        let config = ASCIIVisualConfig(ramp: .dense, cellWidth: 7, colorMode: .fullColor, colorDepth: .tenBit)
+
+        let disabled = try await MediaPreEncoder.encodeGIF(url: gifURL, device: renderer.device, budgetMB: 0)
+        #expect(disabled == nil)
+
+        let gifBank = try #require(await MediaPreEncoder.encodeGIF(url: gifURL, device: renderer.device, budgetMB: 64))
+        #expect(gifBank.frameCount == 2)
+        #expect(gifBank.texture(at: 0).storageMode == .private)
+        #expect(gifBank.memoryBytes > 0)
+        #expect(gifBank.duration(at: 0) == GIFTiming.defaultDelay)
+        let gifOut = try renderer.renderOffscreen(
+            sourceTexture: gifBank.texture(at: 0),
+            outputSize: CGSize(width: 128, height: 128),
+            config: config
+        )
+        #expect(gifOut.width == 128 && gifOut.height == 128)
+
+        let movBank = try #require(await MediaPreEncoder.encodeVideo(
+            url: movURL,
+            device: renderer.device,
+            maxPlaybackFPS: 30,
+            budgetMB: 64
+        ))
+        #expect(movBank.frameCount >= 1)
+        #expect(movBank.texture(at: 0).storageMode == .private)
+        #expect(movBank.memoryBytes > 0)
+        let movOut = try renderer.renderOffscreen(
+            sourceTexture: movBank.texture(at: 0),
+            outputSize: CGSize(width: 128, height: 128),
+            config: config
+        )
+        #expect(movOut.width == 128 && movOut.height == 128)
     }
 
     @Test("VideoFrameProvider loops seamlessly via zero-tolerance replay and supports manual replayFromStart")

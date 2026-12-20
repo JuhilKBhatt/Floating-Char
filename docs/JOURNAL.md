@@ -44,6 +44,13 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Progress Log
 
+### 2026-12-20 — Feature List, Architecture Diagram & Build Roadmap
+- **Completed**:
+  - Added `docs/architecture-and-roadmap.md` documenting the MVP and post-v1 feature list, Mermaid high-level architecture diagram across all four modules, testability matrix, and 6-phase build roadmap.
+  - Indexed `architecture-and-roadmap.md` in `docs/README.md`.
+- **Next**:
+  - Review scope/roadmap with the user, then branch `feature/core-engine` off `dev` to initialize `Package.swift` and implement `FloatingCharCore` with unit tests.
+
 ### 2026-12-20 — Enforced `main` ← `dev` ← `feature/*` Auto-Branch & Merge Workflow
 - **Completed**:
   - Initialized the `dev` integration branch from `main`.

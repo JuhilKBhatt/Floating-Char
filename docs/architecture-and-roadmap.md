@@ -1,0 +1,170 @@
+# Floating-Char — Feature List, Architecture & Roadmap
+
+> Target platform: **macOS 14+ (Swift 6, SwiftPM, zero external dependencies)**  
+> Core principle: **GPU glyph-atlas rendering + zero-copy media decoding + smart power/occlusion throttling**
+
+---
+
+## 1. Feature List
+
+### MVP (v1.0)
+
+- **Media Sources**
+  - **Static photos**: PNG, JPEG, HEIC, WebP via `ImageIO` (downsampled once, uploaded to Metal, rendered exactly 1 frame, then idle at 0% CPU/GPU).
+  - **Animated GIFs**: Streaming frame decode via `CGImageSource` into reusable `MTLTexture` ring/double buffers; respects `kCGImagePropertyGIFUnclampedDelayTime` and clamps delays `< 0.02s` to `0.10s`.
+  - **Local videos**: MP4 and MOV via hardware-decoded `AVFoundation` (`AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerItemVideoOutput`) with seamless looping and zero-copy `CVMetalTextureCache` handoff.
+  - **Graceful error handling**: Typed errors for missing, corrupt, zero-dimension, or unsupported media files without crashing.
+
+- **ASCII Visual Engine**
+  - **Character ramps**: Built-in presets (`Standard`, `Dense`, `Minimal`, `Blocks`) plus `Custom` ramp input.
+  - **Grid density**: Adjustable cell size / column density with font-aware aspect-ratio compensation.
+  - **Color modes**: `Monochrome / Tinted`, `Original Full Color`, and `Inverted`.
+  - **Tone controls**: Brightness, contrast, and gamma tuning applied inside the shader uniforms.
+  - **Scaling modes**: `Fit` and `Fill` aspect-ratio framing mapped cleanly per display resolution and backing scale factor.
+
+- **Desktop Wallpaper Engine**
+  - **Per-display desktop windows**: One borderless `NSWindow` per connected `NSScreen` at `CGWindowLevelForKey(.desktopWindow)` (above system wallpaper, behind Finder desktop icons).
+  - **Click-through & Space pinning**: `ignoresMouseEvents = true` and `collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]`.
+  - **Dynamic display topology**: Handles hot-plug, unplug, resolution changes, and Retina scale updates via `NSApplication.didChangeScreenParametersNotification`.
+  - **On-demand rendering**: `MTKView` stays paused (`isPaused = true`) and draws only when a new frame arrives or visual parameters change.
+
+- **Battery & Performance Governor (`PlaybackGovernor`)**
+  - **Frame-rate capping**: Default `24–30 FPS` playback ceiling for animated media; zero timers for static photos.
+  - **System sleep & lock**: Immediately pauses decoding and rendering on display sleep (`NSWorkspace.screensDidSleepNotification`) and screen lock.
+  - **Per-display occlusion detection**: Low-frequency (`1 Hz`) window bounds check via `CGWindowListCopyWindowInfo(.optionOnScreenOnly, ...)` (no Screen Recording permission required); pauses any display where a fullscreen or maximized window covers `>= 95%` of the screen.
+  - **Low Power Mode**: Automatically throttles to `<= 15 FPS` (or pauses when user-configured) when `ProcessInfo.processInfo.isLowPowerModeEnabled` is active.
+
+- **Menu Bar App Shell**
+  - **Menu-bar-only agent**: `LSUIElement = true` with no Dock icon clutter.
+  - **Settings popover (`SwiftUI`)**: Media file picker, quick pause/resume toggle, visual preset controls (ramp, cell density, color mode, tone, fit/fill, FPS cap), and status indicator.
+  - **Persistence**: `UserDefaults` for visual and playback settings plus security-scoped bookmarks for selected media files across app relaunches.
+
+### Post-v1 Enhancements (Future)
+
+- **Per-display media assignments**: Independent photo/GIF/video and style settings per monitor.
+- **Launch at Login**: Native `SMAppService` integration.
+- **Preset library & custom font picker**: Save/load named ASCII style presets and choose installed monospace fonts.
+- **Drag-and-drop & playlist mode**: Drop media onto the menu bar icon and cycle through a folder/playlist on a timer.
+- **Distribution**: Notarized `.dmg` installer and Homebrew Cask formula.
+
+---
+
+## 2. High-Level Architecture Diagram
+
+```mermaid
+flowchart TD
+    subgraph App["FloatingCharApp (Menu Bar Shell and AppKit)"]
+        UI["SwiftUI MenuBarExtra Popover (Media, Style, Pause)"]
+        Prefs["Preferences Store (UserDefaults and Bookmarks)"]
+        WinCtrl["DesktopWindowController (Per-NSScreen Desktop NSWindow)"]
+        SysEvents["System Event Listeners (Sleep, Lock, Low Power, 1 Hz Occlusion)"]
+    end
+
+    subgraph Core["FloatingCharCore (Pure Deterministic Logic)"]
+        GridMath["ASCII Grid and Fit/Fill Aspect-Ratio Math"]
+        RampCfg["Character Ramp and Color Uniform Config"]
+        GifTiming["GIF Frame-Delay Normalizer"]
+        Governor["PlaybackGovernor (Pause and FPS Cap State Machine)"]
+    end
+
+    subgraph Media["FloatingCharMedia (Bounded-Memory Decoders)"]
+        PhotoDec["ImageIO Photo Loader (Static Downsample)"]
+        GifDec["Streaming ImageIO GIF Decoder (MTLTexture Ring Buffer)"]
+        VideoDec["AVFoundation Player and Looper (CVMetalTextureCache Zero-Copy)"]
+    end
+
+    subgraph Renderer["FloatingCharRenderer (Metal GPU Pipeline)"]
+        Atlas["CoreText Pre-Baked Glyph Atlas Texture"]
+        Shader["Single-Pass Metal Shader (Rec. 709 Luma to Glyph)"]
+        MTKDriver["On-Demand MTKView Driver (isPaused = true)"]
+        Headless["Headless Offscreen Renderer (Snapshot Tests)"]
+    end
+
+    UI -->|"Selected Media URL"| Media
+    UI -->|"User Settings"| Prefs
+    Prefs -->|"Config Updates"| RampCfg
+    Prefs -->|"Scale and Density"| GridMath
+    UI -->|"Manual Pause / FPS Cap"| Governor
+
+    SysEvents -->|"Sleep, Lock, Occlusion, Low Power"| Governor
+    Governor -->|"Pause / Resume / FPS Cap"| VideoDec
+    Governor -->|"Pause / Resume / FPS Cap"| GifDec
+    Governor -->|"Render Enable / Gate"| MTKDriver
+
+    GifTiming -->|"Clamped Frame Delays"| GifDec
+    PhotoDec -->|"Static MTLTexture (1 Draw)"| Shader
+    GifDec -->|"Streamed MTLTexture Frame"| Shader
+    VideoDec -->|"Zero-Copy CVPixelBuffer Texture"| Shader
+
+    GridMath -->|"Grid Dimensions and UV Bounds"| Shader
+    RampCfg -->|"Uniforms and Ramp Change"| Atlas
+    RampCfg -->|"Tint, Contrast, Gamma, Invert"| Shader
+
+    Atlas -->|"Glyph Atlas MTLTexture"| Shader
+    Shader --> MTKDriver
+    Shader --> Headless
+    MTKDriver -->|"Attach per Screen"| WinCtrl
+```
+
+### Module Responsibilities & Testability
+
+| Module | Key Frameworks | Responsibility | Test Strategy |
+| :--- | :--- | :--- | :--- |
+| **`FloatingCharCore`** | `Foundation`, `CoreGraphics` | Pure ASCII grid math, Fit/Fill scaling, character ramps, color/tone uniforms, GIF frame-delay normalization, and `PlaybackGovernor` state machine. | Fast, deterministic unit tests via `swift test` with zero GUI dependencies. |
+| **`FloatingCharMedia`** | `ImageIO`, `AVFoundation`, `CoreVideo`, `Metal` | Static photo downsampling, streaming GIF decoding into reusable textures, hardware video looping with `CVMetalTextureCache`, and typed errors. | Integration tests with small generated PNG/GIF/MOV fixtures plus corrupt/unsupported file error tests. |
+| **`FloatingCharRenderer`** | `Metal`, `MetalKit`, `CoreText` | Pre-baked monospace glyph atlas generation, single-pass Rec. 709 Metal shader, on-demand `MTKView` driver, and offscreen texture renderer. | Headless GPU snapshot/pixel tests verifying monochrome, full-color, invert, and ramp mapping outputs. |
+| **`FloatingCharApp`** | `AppKit`, `SwiftUI` | `LSUIElement` menu bar popover, `UserDefaults`/bookmark persistence, per-`NSScreen` desktop `NSWindow` management, and system sleep/occlusion listeners. | Unit tests for layout/window config, occlusion geometry, and settings persistence, plus manual visual smoke tests. |
+
+---
+
+## 3. Phased Building Roadmap
+
+Each phase executes on its own `feature/<slug>` branch off `dev`, passes all automated tests before merging (`--no-ff`) back into `dev`, and updates `docs/JOURNAL.md`.
+
+### Phase 1 — Project Scaffold & `FloatingCharCore`
+- **Branch**: `feature/core-engine`
+- **Scope**:
+  - Initialize `Package.swift` targeting macOS 14+ and Swift 6 with all four module targets and test targets.
+  - Implement ASCII grid sizing, Fit/Fill aspect-ratio calculation, Rec. 709 luminance & character-ramp mapping, color/tone uniform structs, GIF frame-delay normalizer, and the `PlaybackGovernor` state machine.
+- **Test Gate**: Deterministic unit tests via `swift test` covering grid math, aspect ratios, ramp presets/custom ramps, GIF delay clamping, and governor transitions.
+
+### Phase 2 — Metal Glyph Atlas & Offscreen Renderer (`FloatingCharRenderer`)
+- **Branch**: `feature/metal-renderer`
+- **Scope**:
+  - Build the `CoreText` monospace glyph-atlas texture generator (rebuilt only when font, metrics, or ramp change).
+  - Write the single-pass Metal shader sampling source frame regions, computing Rec. 709 luminance, mapping to glyph indices, and applying monochrome/color/invert/tone controls.
+  - Implement a headless offscreen Metal renderer alongside the on-demand `MTKView` driver.
+- **Test Gate**: Headless GPU snapshot/pixel tests asserting monochrome, full-color, inverted, and custom-ramp outputs against known input textures.
+
+### Phase 3 — Media Decoding Pipeline (`FloatingCharMedia`)
+- **Branch**: `feature/media-pipeline`
+- **Scope**:
+  - Implement the `ImageIO` static photo loader (downsampled upload + transient buffer cleanup).
+  - Implement the streaming `ImageIO` GIF decoder backed by a reusable `MTLTexture` ring/double buffer and normalized delays.
+  - Implement the `AVFoundation` video provider (`AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerItemVideoOutput`) bridged via `CVMetalTextureCache`.
+  - Add typed errors for missing, corrupt, zero-dimension, and unsupported files.
+- **Test Gate**: Integration tests using tiny generated PNG/GIF/MOV fixtures plus failure-path tests for corrupt and unsupported inputs.
+
+### Phase 4 — Desktop Windowing & Multi-Display Shell (`FloatingCharApp`)
+- **Branch**: `feature/desktop-windowing`
+- **Scope**:
+  - Implement `DesktopWindowController` creating one borderless, click-through `NSWindow` per `NSScreen` at `.desktopWindow` level across all Spaces.
+  - Handle display hot-plug, unplug, and scale changes via `didChangeScreenParametersNotification`.
+  - Bind the on-demand `MTKView` driver (drawing exactly 1 frame for static photos and frame-driven updates for animated media).
+- **Test Gate**: Unit tests for window configuration and multi-screen layout coordination plus a manual visual smoke check on desktop wallpaper layer.
+
+### Phase 5 — Power, Sleep & Occlusion Integration
+- **Branch**: `feature/power-governor-integration`
+- **Scope**:
+  - Wire `NSWorkspace.screensDidSleepNotification`, wake, and screen lock/unlock events into `PlaybackGovernor`.
+  - Add the 1 Hz `CGWindowListCopyWindowInfo(.optionOnScreenOnly, ...)` occlusion detector pausing per display at `>= 95%` window coverage.
+  - Wire `ProcessInfo.processInfo.isLowPowerModeEnabled` notifications to enforce `<= 15 FPS` throttling (or pause when configured).
+- **Test Gate**: Unit tests for occlusion coverage geometry and end-to-end state transitions using mock window lists and synthetic system events.
+
+### Phase 6 — Menu Bar UI, Persistence & Polish
+- **Branch**: `feature/menubar-ui`
+- **Scope**:
+  - Build the `LSUIElement` SwiftUI `MenuBarExtra` popover (media picker, pause/resume toggle, ramp/density/color/tone/fit-fill/FPS controls).
+  - Persist preferences via `UserDefaults` and media file access via security-scoped bookmarks.
+  - Run full end-to-end verification, update `AGENTS.md` with exact build/test commands, and promote `dev` -> `main` for the v1.0 milestone.
+- **Test Gate**: Settings persistence and ViewModel unit tests plus a full green `swift build && swift test` run.

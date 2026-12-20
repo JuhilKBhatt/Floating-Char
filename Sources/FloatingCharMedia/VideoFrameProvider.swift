@@ -36,12 +36,21 @@ public final class VideoFrameProvider {
         return fps > 0 ? fps : 30
     }
 
+    private static nonisolated func loadInitialCGImage(from url: URL) async -> CGImage? {
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 4096, height: 4096)
+        return try? await generator.image(at: .zero).image
+    }
+
     public init(url: URL, device: MTLDevice, preferDeepColor: Bool = true) async throws {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw MediaError.fileNotFound(url.lastPathComponent)
         }
 
         let fps = try await Self.loadNominalFrameRate(from: url)
+        let initialCGImage = await Self.loadInitialCGImage(from: url)
         let asset = AVURLAsset(url: url)
         let templateItem = AVPlayerItem(asset: asset)
 
@@ -75,6 +84,15 @@ public final class VideoFrameProvider {
         self.looper = playerLooper
         self.videoOutput = output
         self.textureCache = createdCache
+
+        // Seed an immediate frame texture so editing settings while paused/occluded still redraws.
+        if let cgImage = initialCGImage {
+            if preferDeepColor, let deepTex = try? StaticPhotoLoader.makeRGBA16FloatTexture(from: cgImage, device: device) {
+                self.currentTexture = deepTex
+            } else {
+                self.currentTexture = try? StaticPhotoLoader.makeRGBATexture(from: cgImage, device: device)
+            }
+        }
     }
 
     public func play() {

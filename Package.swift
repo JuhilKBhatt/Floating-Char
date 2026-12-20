@@ -55,7 +55,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FloatingCharShellTests",
-            dependencies: ["FloatingCharCore", "FloatingCharShell"]
+            dependencies: ["FloatingCharCore", "FloatingCharRenderer", "FloatingCharShell"]
         )
     ]
 )

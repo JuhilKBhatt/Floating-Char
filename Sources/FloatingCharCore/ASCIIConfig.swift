@@ -219,7 +219,7 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
     public static let sharpnessRange: ClosedRange<Double> = 0.0...1.5
     public static let backgroundBleedRange: ClosedRange<Double> = 0.0...0.5
     public static let fpsRange: ClosedRange<Double> = 1...120
-    public static let defaultMaxFPS: Double = 60
+    public static let defaultMaxFPS: Double = 30
     public static let lowPowerMaxFPS: Double = 15
 
     public static let supportedFonts: [(id: String, label: String)] = [
@@ -269,6 +269,9 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
         didSet { maxFPS = maxFPS.clamped(to: Self.fpsRange) }
     }
     public var pauseOnLowPower: Bool
+    public var ramCacheBudgetMB: Int {
+        didSet { ramCacheBudgetMB = ramCacheBudgetMB.clamped(to: RAMFrameBankPlanner.budgetRangeMB) }
+    }
     public var fontName: String
 
     public init(
@@ -289,6 +292,7 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
         perPixelColor: Bool = true,
         maxFPS: Double = defaultMaxFPS,
         pauseOnLowPower: Bool = false,
+        ramCacheBudgetMB: Int = RAMFrameBankPlanner.defaultBudgetMB,
         fontName: String = "Menlo-Regular"
     ) {
         if case .custom(let raw) = ramp, raw.isEmpty {
@@ -312,6 +316,7 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
         self.perPixelColor = perPixelColor
         self.maxFPS = maxFPS.clamped(to: Self.fpsRange)
         self.pauseOnLowPower = pauseOnLowPower
+        self.ramCacheBudgetMB = ramCacheBudgetMB.clamped(to: RAMFrameBankPlanner.budgetRangeMB)
         self.fontName = fontName.isEmpty ? "Menlo-Regular" : fontName
     }
 
@@ -336,6 +341,7 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
             perPixelColor: try container.decodeIfPresent(Bool.self, forKey: .perPixelColor) ?? d.perPixelColor,
             maxFPS: try container.decodeIfPresent(Double.self, forKey: .maxFPS) ?? d.maxFPS,
             pauseOnLowPower: try container.decodeIfPresent(Bool.self, forKey: .pauseOnLowPower) ?? d.pauseOnLowPower,
+            ramCacheBudgetMB: try container.decodeIfPresent(Int.self, forKey: .ramCacheBudgetMB) ?? d.ramCacheBudgetMB,
             fontName: try container.decodeIfPresent(String.self, forKey: .fontName) ?? d.fontName
         )
     }

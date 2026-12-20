@@ -11,11 +11,12 @@
 
 - **Media Sources**
   - **Static photos**: PNG, JPEG, HEIC, WebP, TIFF, and AVIF via `ImageIO` (up to `4096 px`, 16-bit float Display P3 `.rgba16Float`, rendered exactly 1 frame, then idle at 0% CPU/GPU).
-  - **Animated GIFs**: Streaming off-main-thread frame decode via `GIFDecodeActor` / `CGImageSource` into a reusable 3-slot Display P3 `MTLTexture` ring buffer; respects `kCGImagePropertyGIFUnclampedDelayTime` and clamps delays `< 0.02s` to `0.10s`.
-  - **Local videos**: MP4 and MOV via hardware-decoded `AVFoundation` (`AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerItemVideoOutput`) with seamless looping and zero-copy `kCVPixelFormatType_64RGBAHalf` (`rgba16Float`) `CVMetalTextureCache` handoff.
+  - **Animated GIFs**: Immediately displays frame 0 via `GIFDecodeActor` / `CGImageSource` (3-slot Display P3 ring buffer; respects `kCGImagePropertyGIFUnclampedDelayTime`, clamping delays `< 0.02s` to `0.10s`), then pre-encodes into a GPU-private `RAMFrameBank` so `CGImageSource` shuts down during replay.
+  - **Local videos**: Pre-encodes MP4 and MOV into a GPU-private `RAMFrameBank` via `AVAssetReader` + batched Metal blits (`MediaPreEncoder` + `RAMFrameBankPlanner`, default `384 MB` budget) and shuts down `AVPlayer`/`VTDecoderXPCService` completely during replay. When budget is `0` or media exceeds budget, falls back to hardware-decoded `AVFoundation` (`AVPlayer` + zero-tolerance seek + `CVMetalTextureCache`, using `.bgra8Unorm` for 8-bit sources and `.rgba16Float` for HDR/deep-color).
   - **Graceful error handling**: Typed errors for missing, corrupt, zero-dimension, or unsupported media files without crashing.
 
-- **ASCII Visual Engine (v1.1 HD 10-Bit/16-Bit)**
+- **ASCII Visual Engine (v1.4 Two-Pass Low-Energy HD 10-Bit/16-Bit)**
+  - **Two-pass Metal pipeline**: Pass 1 (`asciiCellCompute`) computes 2×2 box filtering, 4-neighbor sharpness, perceptual luminance curve, glyph index, foreground color, and ambient underlay once per cell into LRU-cached `.private` `.rgba16Float` grids. Pass 2 (`asciiFragment`) composites mipmapped glyph slices using FP16 color math with early exit on unlit pixels and TBDR `loadAction = .dontCare`.
   - **Mipmapped 2D-array glyph atlas**: `64×128` per-glyph slices (`r8Unorm`, 7 mip levels, LRU-cached by ramp + font so resizing never rebuilds glyphs).
   - **Character ramps & fonts**: Built-in presets (`Dense`, `Standard`, `Minimal`, `Blocks`, `Custom`) and monospace font picker (`Menlo`, `SF Mono`, `Monaco`, `Courier New`, `Andale Mono`).
   - **Color depth & modes**: `10-Bit P3` (`.bgr10a2Unorm`, default), `16-Bit HDR` (`.rgba16Float` Extended P3), and `8-Bit sRGB`; modes for `Full Color` (default, per-pixel HD color + stroke-brightness lift), `Palette` (7 smooth 4-stop gradients), `Tinted`, `Monochrome`, and `Inverted`.
@@ -24,17 +25,17 @@
 - **Desktop Wallpaper Engine**
   - **Automatic & manual multi-display**: `Automatic` mirrors live ASCII across all connected displays (including hot-plugged monitors); `Manual` lets users select exact screens ON/OFF by stable hardware UUID (`CGDisplayCreateUUIDFromDisplayID`), tearing down windows on unselected screens to reveal the native macOS wallpaper at 0% GPU cost.
   - **Multi-display wallpaper modes**: `Mirror` (shared wallpaper on all enabled displays), `Span` (one continuous wallpaper overlapped across the physical multi-display layout via normalized `ViewportRegion` UV slicing), and `Per Display` (independent photo/GIF/video sessions per monitor).
-  - **120 Hz ProMotion & instant replay**: Frame driver uses `NSScreen.displayLink` (`CAFrameRateRange` up to `120 Hz`, default `60 Hz`); videos loop seamlessly via a single `AVPlayer` + zero-tolerance seek with manual Replay support.
-  - **Settings & telemetry**: Dedicated **Settings** tab showing live CPU%, physical memory (MB), Metal GPU ms/frame, live FPS, version number (`1.3.0`), and refresh-rate / reset controls, paired with a custom vector `BrandLogo` menu bar icon.
+  - **120 Hz ProMotion & instant replay**: Frame driver uses `NSScreen.displayLink` (`CAFrameRateRange` up to `120 Hz`, default `30 Hz`) paced strictly to `min(effectiveFPS, sourceNativeFPS)`; RAM-baked and live videos replay instantaneously with manual Replay support.
+  - **Settings & telemetry**: Dedicated **Settings** tab showing live CPU%, physical memory (MB), Metal GPU ms/frame, live FPS, version number (`1.4.0`), **RAM Replay Cache** budget picker (`Off / 256 / 384 / 512 / 1 GB`), and refresh-rate / reset controls, paired with a custom vector `BrandLogo` menu bar icon.
   - **Per-display desktop windows**: One borderless `NSWindow` per active `NSScreen` at `CGWindowLevelForKey(.desktopWindow) + 1` (above system wallpaper / `WallpaperAgent`, strictly below Finder desktop icons).
   - **Click-through & Space pinning**: `ignoresMouseEvents = true` and `collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]`.
   - **Dynamic display topology**: Handles hot-plug, unplug, resolution changes, and Retina scale updates via `NSApplication.didChangeScreenParametersNotification`.
   - **Non-blocking on-demand rendering**: Layer-hosted `DesktopMetalView` (`CAMetalLayer.nextDrawable()`, triple-buffered) with `maxInFlightFrames = 3` GPU coalescing so rapid slider drags update smoothly with zero stalls.
 
 - **Battery & Performance Governor (`PlaybackGovernor`)**
-  - **Frame-rate capping**: Default `24–30 FPS` playback ceiling for animated media; zero timers for static photos.
+  - **Frame-rate capping**: Default `30 FPS` playback ceiling (configurable `1...120 Hz`) paced strictly to source native FPS; zero timers for static photos.
   - **System sleep & lock**: Immediately pauses decoding and rendering on display sleep (`NSWorkspace.screensDidSleepNotification`) and screen lock.
-  - **Per-display occlusion detection**: Low-frequency (`1 Hz`) window bounds check via `CGWindowListCopyWindowInfo(.optionOnScreenOnly, ...)` (no Screen Recording permission required); pauses any display where a fullscreen or maximized window covers `>= 95%` of the screen.
+  - **Per-display occlusion detection**: Low-frequency (`2.0s` interval, `0.5s` tolerance) window bounds check via `CGWindowListCopyWindowInfo(.optionOnScreenOnly, ...)` (no Screen Recording permission required); automatically suspended when idle (static photo, paused, asleep, or locked) and pauses any display where a fullscreen or maximized window covers `>= 95%` of the screen.
   - **Low Power Mode**: Automatically throttles to `<= 15 FPS` (or pauses when user-configured) when `ProcessInfo.processInfo.isLowPowerModeEnabled` is active.
 
 - **Menu Bar App Shell**
@@ -113,10 +114,10 @@ flowchart TD
 
 | Module | Key Frameworks | Responsibility | Test Strategy |
 | :--- | :--- | :--- | :--- |
-| **`FloatingCharCore`** | `Foundation`, `CoreGraphics` | Pure ASCII grid math, Fit/Fill scaling, character ramps, color/tone uniforms, GIF frame-delay normalization, and `PlaybackGovernor` state machine. | Fast, deterministic unit tests via `swift test` with zero GUI dependencies. |
-| **`FloatingCharMedia`** | `ImageIO`, `AVFoundation`, `CoreVideo`, `Metal` | Static photo downsampling, streaming GIF decoding into reusable textures, hardware video looping with `CVMetalTextureCache`, and typed errors. | Integration tests with small generated PNG/GIF/MOV fixtures plus corrupt/unsupported file error tests. |
-| **`FloatingCharRenderer`** | `Metal`, `MetalKit`, `CoreText` | Pre-baked monospace glyph atlas generation, single-pass Rec. 709 Metal shader, on-demand `MTKView` driver, and offscreen texture renderer. | Headless GPU snapshot/pixel tests verifying monochrome, full-color, invert, and ramp mapping outputs. |
-| **`FloatingCharApp`** | `AppKit`, `SwiftUI` | `LSUIElement` menu bar popover, `UserDefaults`/bookmark persistence, per-`NSScreen` desktop `NSWindow` management, and system sleep/occlusion listeners. | Unit tests for layout/window config, occlusion geometry, and settings persistence, plus manual visual smoke tests. |
+| **`FloatingCharCore`** | `Foundation`, `CoreGraphics` | Pure ASCII grid math, Fit/Fill scaling, character ramps, color/tone uniforms, GIF frame-delay normalization, `RAMFrameBankPlanner` byte-budget sizing, and `PlaybackGovernor` state machine. | Fast, deterministic unit tests via `swift test` with zero GUI dependencies. |
+| **`FloatingCharMedia`** | `ImageIO`, `AVFoundation`, `CoreVideo`, `Metal` | Static photo downsampling, GPU-private `RAMFrameBank` pre-encoding (`MediaPreEncoder`), streaming GIF decoding fallback, hardware video looping with 8-bit `BGRA`/`rgba16Float` `CVMetalTextureCache`, and typed errors. | Integration tests with small generated PNG/GIF/MOV fixtures plus corrupt/unsupported file error tests. |
+| **`FloatingCharRenderer`** | `Metal`, `CoreText` | Pre-baked mipmapped 2D-array monospace glyph atlas generation, two-pass `asciiCellCompute` + FP16 `asciiFragment` Metal shader, and headless offscreen texture renderer. | Headless GPU snapshot/pixel tests verifying monochrome, full-color, invert, 10-bit/16-bit, span slicing, and ramp mapping outputs. |
+| **`FloatingCharApp` / `FloatingCharShell`** | `AppKit`, `SwiftUI` | `LSUIElement` menu bar popover, detachable Inspector, `UserDefaults`/bookmark persistence, per-`NSScreen` desktop `NSWindow` management (`CAMetalLayer`, lock-backed `TelemetryBox`, TBDR `.dontCare`), and sleep/occlusion listeners. | Unit tests for layout/window config, occlusion geometry, idle polling suspension, RAM pre-encode lifecycle, and settings persistence. |
 
 ---
 

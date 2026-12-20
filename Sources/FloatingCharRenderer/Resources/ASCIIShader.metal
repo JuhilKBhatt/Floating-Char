@@ -89,27 +89,44 @@ static inline float luma709(float3 rgb) {
     return dot(rgb, float3(0.2126, 0.7152, 0.0722));
 }
 
-fragment float4 asciiFragment(
-    VertexOut in [[stage_in]],
+static inline float3 applyStrokeLift(float3 vibrantColor) {
+    float maxCh = max(max(vibrantColor.r, vibrantColor.g), vibrantColor.b);
+    if (maxCh <= 0.002) {
+        return vibrantColor;
+    }
+    float lifted = min(1.55, maxCh * 1.90 + 0.36);
+    return (vibrantColor / maxCh) * mix(maxCh, lifted, 0.90);
+}
+
+// Pass 1: Runs once per ASCII cell (~350x fewer invocations than fragment shading).
+// Computes 2x2 average, 4-neighbor sharpness, perceptual luminance curve, glyph index,
+// foreground color, and ambient underlay into compact GPU-private grid textures.
+kernel void asciiCellCompute(
     texture2d<float, access::sample> sourceTexture [[texture(0)]],
-    texture2d_array<float, access::sample> glyphAtlas [[texture(1)]],
+    texture2d<float, access::write> cellColorGrid [[texture(1)]],
+    texture2d<float, access::write> cellMetaGrid [[texture(2)]],
     constant ASCIIUniforms& uniforms [[buffer(0)]],
     sampler sourceSampler [[sampler(0)]],
-    sampler glyphSampler [[sampler(1)]]
+    uint2 gid [[thread_position_in_grid]]
 ) {
+    uint gridW = cellColorGrid.get_width();
+    uint gridH = cellColorGrid.get_height();
+    if (gid.x >= gridW || gid.y >= gridH) {
+        return;
+    }
+
     float2 viewport = max(uniforms.viewportSize, float2(1.0, 1.0));
-    float2 pixelPos = in.uv * viewport;
     float2 cellSize = max(uniforms.cellSize, float2(1.0, 1.0));
-    float2 cellCoord = floor(pixelPos / cellSize);
-    float2 localUV = fract(pixelPos / cellSize);
 
     // Map local display cell UV into global multi-display span UV region.
-    float2 localScreenCellUV = ((cellCoord + 0.5) * cellSize) / viewport;
+    float2 localScreenCellUV = ((float2(gid) + 0.5) * cellSize) / viewport;
     float2 globalCellUV = uniforms.viewportRegion.xy + localScreenCellUV * uniforms.viewportRegion.zw;
     float2 sourceUV = (globalCellUV - 0.5) * uniforms.uvScale + 0.5;
 
     if (sourceUV.x < 0.0 || sourceUV.x > 1.0 || sourceUV.y < 0.0 || sourceUV.y > 1.0) {
-        return float4(uniforms.backgroundColor.rgb, 1.0);
+        cellColorGrid.write(float4(uniforms.backgroundColor.rgb, 0.0), gid);
+        cellMetaGrid.write(float4(uniforms.backgroundColor.rgb, 0.0), gid);
+        return;
     }
 
     // 2x2 sub-cell box filter scaled by the span region for flicker-free luminance.
@@ -151,31 +168,12 @@ fragment float4 asciiFragment(
 
     float rampCount = max(uniforms.glyphInfo.x, 1.0);
     float maxIndex = max(rampCount - 1.0, 0.0);
-    uint glyphIndex = uint(clamp(round(tonedLuma * maxIndex), 0.0, maxIndex));
+    float glyphIndex = clamp(round(tonedLuma * maxIndex), 0.0, maxIndex);
 
-    // Sample isolated 2D-array slice with mipmaps (zero neighbor glyph bleeding).
-    float glyphAlpha = glyphAtlas.sample(glyphSampler, localUV, glyphIndex).r;
-
-    // High-definition color sampling across the display's span region.
-    float3 rawColor = cellRGB;
-    if (uniforms.perPixelColor == 1u) {
-        float2 globalPixelUV = uniforms.viewportRegion.xy + in.uv * uniforms.viewportRegion.zw;
-        float2 pixelSourceUV = clamp((globalPixelUV - 0.5) * uniforms.uvScale + 0.5, 0.0, 1.0);
-        float3 pixelRGB = sourceTexture.sample(sourceSampler, pixelSourceUV).rgb;
-        rawColor = mix(cellRGB, pixelRGB, 0.75);
-    }
-
-    // Luma-preserving saturation boost.
-    float colorLuma = luma709(rawColor);
-    float3 vibrantColor = max(mix(float3(colorLuma), rawColor, uniforms.saturation), float3(0.0));
-
-    // Stronger stroke-brightness compensation so 0.00 brightness looks vibrant on dark walls.
-    float maxCh = max(max(vibrantColor.r, vibrantColor.g), vibrantColor.b);
-    float3 glyphColor = vibrantColor;
-    if (maxCh > 0.002) {
-        float lifted = min(1.55, maxCh * 1.90 + 0.36);
-        glyphColor = (vibrantColor / maxCh) * mix(maxCh, lifted, 0.90);
-    }
+    // Luma-preserving saturation boost & stroke-brightness compensation.
+    float colorLuma = luma709(cellRGB);
+    float3 vibrantColor = max(mix(float3(colorLuma), cellRGB, uniforms.saturation), float3(0.0));
+    float3 glyphColor = applyStrokeLift(vibrantColor);
 
     float3 foreground;
     float3 ambientSource = vibrantColor;
@@ -211,6 +209,60 @@ fragment float4 asciiFragment(
     ambientSource = ambientSource * exposureGain;
 
     float3 underlay = mix(uniforms.backgroundColor.rgb, ambientSource * 0.44, uniforms.backgroundBleed);
-    float3 finalRGB = mix(underlay, foreground, glyphAlpha);
-    return float4(finalRGB, 1.0);
+    cellColorGrid.write(float4(foreground, glyphIndex), gid);
+    cellMetaGrid.write(float4(underlay, 1.0), gid);
+}
+
+static inline half3 applyStrokeLiftHalf(half3 vibrantColor) {
+    half maxCh = max(max(vibrantColor.r, vibrantColor.g), vibrantColor.b);
+    if (maxCh <= 0.002h) {
+        return vibrantColor;
+    }
+    half lifted = min(1.55h, maxCh * 1.90h + 0.36h);
+    return (vibrantColor / maxCh) * mix(maxCh, lifted, 0.90h);
+}
+
+// Pass 2: Lightweight per-pixel glyph composite using precomputed cell grids and FP16 color math.
+fragment float4 asciiFragment(
+    VertexOut in [[stage_in]],
+    texture2d<half, access::sample> sourceTexture [[texture(0)]],
+    texture2d_array<half, access::sample> glyphAtlas [[texture(1)]],
+    texture2d<half, access::read> cellColorGrid [[texture(2)]],
+    texture2d<half, access::read> cellMetaGrid [[texture(3)]],
+    constant ASCIIUniforms& uniforms [[buffer(0)]],
+    sampler sourceSampler [[sampler(0)]],
+    sampler glyphSampler [[sampler(1)]]
+) {
+    float2 viewport = max(uniforms.viewportSize, float2(1.0, 1.0));
+    float2 pixelPos = in.uv * viewport;
+    float2 cellSize = max(uniforms.cellSize, float2(1.0, 1.0));
+    float2 cellPos = pixelPos / cellSize;
+    uint2 cellCoord = uint2(clamp(floor(cellPos), float2(0.0), float2(float(cellColorGrid.get_width() - 1), float(cellColorGrid.get_height() - 1))));
+    float2 localUV = fract(cellPos);
+
+    half4 meta = cellMetaGrid.read(cellCoord);
+    if (meta.a < 0.5h) {
+        return float4(uniforms.backgroundColor.rgb, 1.0);
+    }
+
+    half4 cellColor = cellColorGrid.read(cellCoord);
+    uint glyphIndex = uint(max(0.0h, round(cellColor.a)));
+    half glyphAlpha = glyphAtlas.sample(glyphSampler, localUV, glyphIndex).r;
+    if (glyphAlpha <= 0.004h) {
+        return float4(float3(meta.rgb), 1.0);
+    }
+
+    half3 foreground = cellColor.rgb;
+    if (uniforms.perPixelColor == 1u && uniforms.colorMode == 2u) {
+        float2 globalPixelUV = uniforms.viewportRegion.xy + in.uv * uniforms.viewportRegion.zw;
+        float2 pixelSourceUV = clamp((globalPixelUV - 0.5) * uniforms.uvScale + 0.5, 0.0, 1.0);
+        half3 pixelRGB = sourceTexture.sample(sourceSampler, pixelSourceUV).rgb;
+        half pLuma = dot(pixelRGB, half3(0.2126h, 0.7152h, 0.0722h));
+        half3 pVibrant = max(mix(half3(pLuma), pixelRGB, half(uniforms.saturation)), half3(0.0h));
+        half exposureGain = max(0.10h, half(1.0 + uniforms.brightness * 0.75));
+        foreground = mix(foreground, applyStrokeLiftHalf(pVibrant) * exposureGain, 0.75h);
+    }
+
+    half3 finalRGB = mix(meta.rgb, foreground, glyphAlpha);
+    return float4(float3(finalRGB), 1.0);
 }

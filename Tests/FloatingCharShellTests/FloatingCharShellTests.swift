@@ -260,4 +260,75 @@ struct FloatingCharShellTests {
 
         coordinator.shutdown()
     }
+
+    @Test("AppSettingsStore round-trips DisplaySelectionConfig")
+    func displaySelectionPersistence() throws {
+        let suiteName = "FloatingCharDisplaySel-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = AppSettingsStore(defaults: defaults)
+        #expect(store.loadDisplaySelection() == DisplaySelectionConfig())
+
+        let custom = DisplaySelectionConfig(mode: .manual, selectedDisplayUUIDs: ["uuid-a", "uuid-b"])
+        store.saveDisplaySelection(custom)
+        #expect(store.loadDisplaySelection() == custom)
+
+        let reset = store.resetDisplaySelection()
+        #expect(reset == DisplaySelectionConfig())
+        #expect(store.loadDisplaySelection() == DisplaySelectionConfig())
+    }
+
+    @Test("DesktopWindowController creates and tears down windows for manual selective display mode")
+    @MainActor
+    func manualDisplaySelectionWindowLifecycle() throws {
+        let renderer = try ASCIIRenderer()
+        let controller = DesktopWindowController(renderer: renderer)
+        defer { controller.closeAll() }
+
+        let allConnected = controller.connectedDisplays
+        guard !allConnected.isEmpty else { return }
+
+        #expect(controller.connectedDisplayIDs.count == allConnected.count)
+
+        controller.updateDisplaySelection(DisplaySelectionConfig(mode: .manual, selectedDisplayUUIDs: []))
+        #expect(controller.connectedDisplayIDs.isEmpty)
+
+        controller.updateDisplaySelection(DisplaySelectionConfig(mode: .manual, selectedDisplayUUIDs: [allConnected[0].uuid]))
+        #expect(controller.connectedDisplayIDs == [allConnected[0].displayID])
+
+        controller.updateDisplaySelection(DisplaySelectionConfig(mode: .automatic))
+        #expect(controller.connectedDisplayIDs.count == allConnected.count)
+    }
+
+    @Test("WallpaperCoordinator display selection actions persist and update active display count")
+    @MainActor
+    func coordinatorDisplaySelectionActions() throws {
+        let suiteName = "FloatingCharCoordDisp-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = AppSettingsStore(defaults: defaults)
+        let coordinator = WallpaperCoordinator(settingsStore: store, attachDesktopWindows: false)
+        let main = DisplayDescriptor(displayID: 1, uuid: "u-main", name: "Built-in", frame: CGRect(x: 0, y: 0, width: 1512, height: 982), backingScaleFactor: 2, isMain: true)
+        let ext = DisplayDescriptor(displayID: 2, uuid: "u-ext", name: "External", frame: CGRect(x: 1512, y: 0, width: 1920, height: 1080), backingScaleFactor: 1, isMain: false)
+        coordinator.setTestConnectedDisplays([main, ext])
+
+        #expect(coordinator.activeDisplayCount == 2)
+        coordinator.toggleDisplay("u-ext")
+        #expect(coordinator.displaySelection.mode == .manual)
+        #expect(coordinator.activeDisplayCount == 1)
+        #expect(store.loadDisplaySelection().selectedDisplayUUIDs == ["u-main"])
+
+        coordinator.selectMainDisplayOnly()
+        #expect(coordinator.activeDisplayCount == 1)
+
+        coordinator.selectAllDisplays()
+        #expect(coordinator.activeDisplayCount == 2)
+
+        coordinator.setDisplaySelectionMode(.automatic)
+        #expect(coordinator.displaySelection.mode == .automatic)
+        #expect(store.loadDisplaySelection().mode == .automatic)
+        coordinator.shutdown()
+    }
 }

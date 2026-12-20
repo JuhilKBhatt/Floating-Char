@@ -1,0 +1,178 @@
+import CoreGraphics
+import Testing
+@testable import FloatingCharCore
+
+@Suite("FloatingCharCore Tests")
+struct FloatingCharCoreTests {
+    // MARK: - CharacterRamp & ASCIIVisualConfig
+
+    @Test("Preset ramps are non-empty and custom empty ramp falls back to standard")
+    func characterRamps() {
+        #expect(!CharacterRamp.standard.glyphs.isEmpty)
+        #expect(!CharacterRamp.dense.glyphs.isEmpty)
+        #expect(!CharacterRamp.minimal.glyphs.isEmpty)
+        #expect(!CharacterRamp.blocks.glyphs.isEmpty)
+        #expect(CharacterRamp.custom("").characters == CharacterRamp.standardCharacters)
+        #expect(CharacterRamp.custom(" .#").glyphs == [" ", ".", "#"])
+    }
+
+    @Test("ASCIIVisualConfig clamps out-of-range parameters")
+    func configClamping() {
+        var config = ASCIIVisualConfig(
+            ramp: .custom(""),
+            cellWidth: 200,
+            brightness: -5,
+            contrast: 99,
+            gamma: 0.01,
+            maxFPS: 120,
+            fontName: ""
+        )
+        #expect(config.cellWidth == ASCIIVisualConfig.cellWidthRange.upperBound)
+        #expect(config.brightness == ASCIIVisualConfig.brightnessRange.lowerBound)
+        #expect(config.contrast == ASCIIVisualConfig.contrastRange.upperBound)
+        #expect(config.gamma == ASCIIVisualConfig.gammaRange.lowerBound)
+        #expect(config.maxFPS == ASCIIVisualConfig.fpsRange.upperBound)
+        #expect(config.fontName == "Menlo-Regular")
+        #expect(config.ramp.characters == CharacterRamp.standardCharacters)
+
+        config.maxFPS = 0
+        #expect(config.maxFPS == ASCIIVisualConfig.fpsRange.lowerBound)
+    }
+
+    // MARK: - ASCIIGridCalculator
+
+    @Test("Grid metrics calculate positive columns and rows respecting cell aspect ratio")
+    func gridMetrics() {
+        let metrics = ASCIIGridCalculator.gridMetrics(
+            viewportSize: CGSize(width: 1920, height: 1080),
+            cellWidth: 10,
+            cellAspectRatio: 2.0
+        )
+        #expect(metrics.columns == 192)
+        #expect(metrics.rows == 54)
+        #expect(metrics.cellWidth == 10)
+        #expect(metrics.cellHeight == 20)
+
+        let tiny = ASCIIGridCalculator.gridMetrics(viewportSize: .zero, cellWidth: 10)
+        #expect(tiny.columns == 1)
+        #expect(tiny.rows == 1)
+    }
+
+    @Test("UV transform fits and fills mismatched aspect ratios accurately")
+    func uvTransform() {
+        // 1:1 source inside 2:1 viewport
+        let fit = ASCIIGridCalculator.uvTransform(
+            sourceSize: CGSize(width: 100, height: 100),
+            viewportSize: CGSize(width: 200, height: 100),
+            mode: .fit
+        )
+        #expect(fit.scaleX == 2.0)
+        #expect(fit.scaleY == 1.0)
+        let leftEdge = fit.map(viewportU: 0.0, viewportV: 0.5)
+        #expect(!fit.isInsideSource(u: leftEdge.u, v: leftEdge.v))
+        let center = fit.map(viewportU: 0.5, viewportV: 0.5)
+        #expect(fit.isInsideSource(u: center.u, v: center.v))
+
+        let fill = ASCIIGridCalculator.uvTransform(
+            sourceSize: CGSize(width: 100, height: 100),
+            viewportSize: CGSize(width: 200, height: 100),
+            mode: .fill
+        )
+        #expect(fill.scaleX == 1.0)
+        #expect(fill.scaleY == 0.5)
+        let topEdge = fill.map(viewportU: 0.5, viewportV: 0.0)
+        #expect(fill.isInsideSource(u: topEdge.u, v: topEdge.v))
+    }
+
+    @Test("Rec. 709 luminance, tone adjustment, and glyph mapping match expectations")
+    func luminanceAndGlyphMapping() {
+        #expect(abs(ASCIIGridCalculator.rec709Luminance(red: 1, green: 0, blue: 0) - 0.2126) < 0.0001)
+        #expect(abs(ASCIIGridCalculator.rec709Luminance(red: 0, green: 1, blue: 0) - 0.7152) < 0.0001)
+        #expect(abs(ASCIIGridCalculator.rec709Luminance(red: 0, green: 0, blue: 1) - 0.0722) < 0.0001)
+
+        #expect(ASCIIGridCalculator.adjustLuminance(0.2, inverted: true) == 0.8)
+        #expect(ASCIIGridCalculator.glyphIndex(forLuminance: 0.0, rampCount: 10) == 0)
+        #expect(ASCIIGridCalculator.glyphIndex(forLuminance: 1.0, rampCount: 10) == 9)
+        #expect(ASCIIGridCalculator.glyphIndex(forLuminance: 0.5, rampCount: 5) == 2)
+        #expect(ASCIIGridCalculator.glyphIndex(forLuminance: 0.9, rampCount: 1) == 0)
+    }
+
+    // MARK: - GIFTiming
+
+    @Test("GIF delay normalization clamps sub-20ms, zero, negative, and NaN delays to 0.10s")
+    func gifTiming() {
+        #expect(GIFTiming.normalizedDelay(unclampedDelay: 0.05, clampedDelay: 0.10) == 0.05)
+        #expect(GIFTiming.normalizedDelay(unclampedDelay: 0.01, clampedDelay: 0.10) == 0.10)
+        #expect(GIFTiming.normalizedDelay(unclampedDelay: 0.0, clampedDelay: 0.04) == 0.04)
+        #expect(GIFTiming.normalizedDelay(unclampedDelay: nil, clampedDelay: 0.005) == 0.10)
+        #expect(GIFTiming.normalizedDelay(unclampedDelay: .nan, clampedDelay: -1) == 0.10)
+        #expect(GIFTiming.normalizedDelay(unclampedDelay: nil, clampedDelay: nil) == 0.10)
+    }
+
+    // MARK: - PlaybackGovernor & OcclusionCalculator
+
+    @Test("PlaybackGovernor pauses static photos, sleep, lock, user pause, and full occlusion")
+    func governorTransitions() {
+        var gov = PlaybackGovernor()
+        #expect(gov.decision.pauseReasons == [.noMediaLoaded])
+
+        gov.inputs.mediaKind = .photo
+        gov.inputs.connectedDisplayIDs = [1]
+        #expect(!gov.decision.shouldAnimate)
+        #expect(gov.decision.effectiveFPS == 0)
+
+        gov.inputs.mediaKind = .video
+        gov.inputs.maxFPS = 30
+        #expect(gov.decision.shouldAnimate)
+        #expect(gov.decision.effectiveFPS == 30)
+
+        gov.inputs.isLowPowerMode = true
+        #expect(gov.decision.shouldAnimate)
+        #expect(gov.decision.effectiveFPS == 15)
+
+        gov.inputs.pauseOnLowPower = true
+        #expect(!gov.decision.shouldAnimate)
+        #expect(gov.decision.pauseReasons.contains(.lowPowerMode))
+
+        gov.inputs.pauseOnLowPower = false
+        gov.inputs.isDisplayAsleep = true
+        #expect(gov.decision.pauseReasons.contains(.displayAsleep))
+
+        gov.inputs.isDisplayAsleep = false
+        gov.inputs.isScreenLocked = true
+        #expect(gov.decision.pauseReasons.contains(.screenLocked))
+
+        gov.inputs.isScreenLocked = false
+        gov.inputs.connectedDisplayIDs = [1, 2]
+        gov.inputs.occludedDisplayIDs = [1]
+        #expect(gov.decision.shouldAnimate)
+        #expect(gov.activeDisplayIDs == [2])
+
+        gov.inputs.occludedDisplayIDs = [1, 2]
+        #expect(!gov.decision.shouldAnimate)
+        #expect(gov.decision.pauseReasons.contains(.allDisplaysOccluded))
+    }
+
+    @Test("OcclusionCalculator computes exact union coverage without double-counting overlaps")
+    func occlusionUnion() {
+        let screen = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+
+        // Two overlapping windows covering the same left half -> 0.5, not 1.0.
+        let leftHalf = CGRect(x: 0, y: 0, width: 500, height: 1000)
+        let frac = OcclusionCalculator.coverageFraction(screenFrame: screen, windowFrames: [leftHalf, leftHalf])
+        #expect(abs(frac - 0.5) < 0.001)
+        #expect(!OcclusionCalculator.isDisplayOccluded(screenFrame: screen, windowFrames: [leftHalf, leftHalf]))
+
+        // Left half + right half -> 1.0.
+        let rightHalf = CGRect(x: 500, y: 0, width: 500, height: 1000)
+        #expect(OcclusionCalculator.isDisplayOccluded(screenFrame: screen, windowFrames: [leftHalf, rightHalf]))
+
+        // Window 95% of screen -> occluded.
+        let almostFull = CGRect(x: 0, y: 0, width: 950, height: 1000)
+        #expect(OcclusionCalculator.isDisplayOccluded(screenFrame: screen, windowFrames: [almostFull]))
+
+        // Off-screen window -> 0.0.
+        let offScreen = CGRect(x: 2000, y: 2000, width: 1000, height: 1000)
+        #expect(OcclusionCalculator.coverageFraction(screenFrame: screen, windowFrames: [offScreen]) == 0)
+    }
+}

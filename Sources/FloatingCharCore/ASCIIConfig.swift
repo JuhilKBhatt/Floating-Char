@@ -316,26 +316,27 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
+        let d = ASCIIVisualConfig()
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
-            ramp: try container.decodeIfPresent(CharacterRamp.self, forKey: .ramp) ?? .dense,
-            cellWidth: try container.decodeIfPresent(Double.self, forKey: .cellWidth) ?? HDDensityPreset.hd.cellWidthPoints,
-            colorMode: try container.decodeIfPresent(ColorMode.self, forKey: .colorMode) ?? .fullColor,
-            colorDepth: try container.decodeIfPresent(ColorDepth.self, forKey: .colorDepth) ?? .tenBit,
-            palette: try container.decodeIfPresent(ColorPalette.self, forKey: .palette) ?? .cyberpunk,
-            scalingMode: try container.decodeIfPresent(ScalingMode.self, forKey: .scalingMode) ?? .fill,
-            tintColor: try container.decodeIfPresent(RGBColor.self, forKey: .tintColor) ?? .terminalGreen,
-            backgroundColor: try container.decodeIfPresent(RGBColor.self, forKey: .backgroundColor) ?? .black,
-            brightness: try container.decodeIfPresent(Double.self, forKey: .brightness) ?? 0.0,
-            contrast: try container.decodeIfPresent(Double.self, forKey: .contrast) ?? 1.15,
-            gamma: try container.decodeIfPresent(Double.self, forKey: .gamma) ?? 1.0,
-            saturation: try container.decodeIfPresent(Double.self, forKey: .saturation) ?? 1.15,
-            sharpness: try container.decodeIfPresent(Double.self, forKey: .sharpness) ?? 0.45,
-            backgroundBleed: try container.decodeIfPresent(Double.self, forKey: .backgroundBleed) ?? 0.08,
-            perPixelColor: try container.decodeIfPresent(Bool.self, forKey: .perPixelColor) ?? true,
-            maxFPS: try container.decodeIfPresent(Double.self, forKey: .maxFPS) ?? Self.defaultMaxFPS,
-            pauseOnLowPower: try container.decodeIfPresent(Bool.self, forKey: .pauseOnLowPower) ?? false,
-            fontName: try container.decodeIfPresent(String.self, forKey: .fontName) ?? "Menlo-Regular"
+            ramp: try container.decodeIfPresent(CharacterRamp.self, forKey: .ramp) ?? d.ramp,
+            cellWidth: try container.decodeIfPresent(Double.self, forKey: .cellWidth) ?? d.cellWidth,
+            colorMode: try container.decodeIfPresent(ColorMode.self, forKey: .colorMode) ?? d.colorMode,
+            colorDepth: try container.decodeIfPresent(ColorDepth.self, forKey: .colorDepth) ?? d.colorDepth,
+            palette: try container.decodeIfPresent(ColorPalette.self, forKey: .palette) ?? d.palette,
+            scalingMode: try container.decodeIfPresent(ScalingMode.self, forKey: .scalingMode) ?? d.scalingMode,
+            tintColor: try container.decodeIfPresent(RGBColor.self, forKey: .tintColor) ?? d.tintColor,
+            backgroundColor: try container.decodeIfPresent(RGBColor.self, forKey: .backgroundColor) ?? d.backgroundColor,
+            brightness: try container.decodeIfPresent(Double.self, forKey: .brightness) ?? d.brightness,
+            contrast: try container.decodeIfPresent(Double.self, forKey: .contrast) ?? d.contrast,
+            gamma: try container.decodeIfPresent(Double.self, forKey: .gamma) ?? d.gamma,
+            saturation: try container.decodeIfPresent(Double.self, forKey: .saturation) ?? d.saturation,
+            sharpness: try container.decodeIfPresent(Double.self, forKey: .sharpness) ?? d.sharpness,
+            backgroundBleed: try container.decodeIfPresent(Double.self, forKey: .backgroundBleed) ?? d.backgroundBleed,
+            perPixelColor: try container.decodeIfPresent(Bool.self, forKey: .perPixelColor) ?? d.perPixelColor,
+            maxFPS: try container.decodeIfPresent(Double.self, forKey: .maxFPS) ?? d.maxFPS,
+            pauseOnLowPower: try container.decodeIfPresent(Bool.self, forKey: .pauseOnLowPower) ?? d.pauseOnLowPower,
+            fontName: try container.decodeIfPresent(String.self, forKey: .fontName) ?? d.fontName
         )
     }
 }

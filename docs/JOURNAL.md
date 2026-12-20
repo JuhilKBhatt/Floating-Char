@@ -27,8 +27,8 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.1 HD 10-Bit & Responsive UI Complete**: Mipmapped `64×128` 2D-array glyph atlas, 10-bit Display P3 / 16-bit HDR pipeline, 4K/16-bit P3 photo & video decoding, async off-main-thread media loading (`GIFDecodeActor`), non-blocking GPU frame coalescing, detachable Inspector window, and visual verification across all 15 real wallpapers in `Tests/Fixtures/`. **23/23 tests passing.**
-- Next candidates (Post-v1 roadmap): per-display independent media, Launch at Login (`SMAppService`), preset library, drag-and-drop playlists, and notarized `.dmg` / Homebrew distribution.
+- **v1.2 Multi-Display & Apple HIG Redesign Complete**: Automatic all-display mirroring and manual selective multi-display targeting (keyed by stable hardware UUID via `CGDisplayCreateUUIDFromDisplayID`), System Settings–inspired display arrangement canvas, tabbed Apple macOS Sonoma/Sequoia popover & translucent vibrant Inspector window with Keep-on-Top pin toggle, and default-drift `Codable` fix. **30/30 tests passing.**
+- Next candidates (Post-v1 roadmap): per-display independent media/styles, `.app` bundle packaging & Launch at Login (`SMAppService`), drag-and-drop playlists, and background color controls.
 
 ---
 
@@ -44,6 +44,13 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-20 — Automatic & Manual Multi-Display + Apple HIG UI Redesign
+- **Completed** (`feature/multi-display-and-apple-ui`):
+  - **Core (`DisplaySelection.swift`, `ASCIIConfig.swift`)**: Added `DisplaySelectionMode` (`automatic`, `manual`), `DisplayDescriptor` (stable hardware UUID, name, frame, Retina scale, resolution text), and `DisplaySelectionConfig` (smart mode seeding, single-screen toggle from automatic, `selectAll`, `selectOnlyMain`). Fixed `ASCIIVisualConfig.init(from:)` default drift by delegating missing-key fallbacks to `ASCIIVisualConfig()`.
+  - **Shell (`AppSettingsStore`, `DesktopWindowController`, `WallpaperCoordinator`)**: Persisted `DisplaySelectionConfig` in `UserDefaults`, resolved stable display UUIDs via `ColorSync`/`CGDisplayCreateUUIDFromDisplayID`, reconciled live `DesktopMetalView` windows automatically as displays are toggled or hot-plugged (unselected displays reveal native macOS wallpaper at 0% GPU cost).
+  - **Apple HIG UI (`Sources/FloatingCharShell/UI/`, `MenuBarView`, `SettingsWindowController`)**: Rebuilt controls into modular Sonoma/Sequoia inset-grouped cards with a compact Header + Media Hero Card + segmented **Style / Fine-Tune / Displays** tabs, visual gradient Preset Gallery, interactive miniature **Display Arrangement Canvas**, and a translucent vibrant Inspector window (`NSVisualEffectView`, hidden transparent titlebar, Keep-on-Top pin toggle).
+  - **Tests**: Added 5 new tests covering `DisplaySelectionConfig`, `ASCIIVisualConfig` empty-JSON defaults, `AppSettingsStore` display selection round-trip, live `DesktopWindowController` manual window teardown/restore, and `WallpaperCoordinator` display selection actions. **30/30 tests passing.**
 
 ### 2026-12-20 — Fixed Live Settings Redraw (`MTKView.currentDrawable` → `CAMetalLayer`)
 - **Root Cause**: With `MTKView.isPaused = true` and `enableSetNeedsDisplay = false`, reading `MTKView.currentDrawable` outside `-[MTKView draw]` returned the exact same cached first `CAMetalDrawable` forever (even after `releaseDrawables()`), freezing the desktop on Frame #1 whenever UI settings changed.

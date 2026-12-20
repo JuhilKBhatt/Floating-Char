@@ -327,6 +327,11 @@ public struct MenuBarView: View {
                 }
             }
             .controlSize(.small)
+            .onChange(of: coordinator.config.ramp) { _, newRamp in
+                if case .custom(let chars) = newRamp, customRampText != chars {
+                    customRampText = chars
+                }
+            }
 
             if case .custom = coordinator.config.ramp {
                 TextField("Dark → Bright", text: $customRampText)

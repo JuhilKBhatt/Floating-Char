@@ -47,7 +47,7 @@ public enum StaticPhotoLoader {
         return try makeRGBATexture(from: cgImage, device: device)
     }
 
-    static func makeRGBA16FloatTexture(from image: CGImage, device: MTLDevice) throws -> MTLTexture {
+    public static func makeRGBA16FloatTexture(from image: CGImage, device: MTLDevice) throws -> MTLTexture {
         let width = image.width
         let height = image.height
         let bytesPerRow = width * 8

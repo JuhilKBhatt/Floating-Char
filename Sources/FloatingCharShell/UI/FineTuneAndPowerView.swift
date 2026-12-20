@@ -26,7 +26,7 @@ private enum RampOption: String, CaseIterable, Identifiable {
     }
 }
 
-/// Typography, HD Optics/Tone sliders, and Playback & Power Governor controls.
+/// Typography, Framing, and calibrated HD Optics/Tone sliders.
 struct FineTuneAndPowerView: View {
     @ObservedObject var coordinator: WallpaperCoordinator
     @State private var customRampText: String = CharacterRamp.standardCharacters
@@ -83,47 +83,13 @@ struct FineTuneAndPowerView: View {
             InsetGroupCard {
                 SectionHeaderLabel(title: "Optics & Tone", systemImage: "slider.horizontal.3")
 
-                InspectorSliderRow(title: "Sharpness", value: $coordinator.config.sharpness, range: ASCIIVisualConfig.sharpnessRange, format: "%.2f")
-                InspectorSliderRow(title: "Vibrancy", value: $coordinator.config.saturation, range: ASCIIVisualConfig.saturationRange, format: "%.2f")
-                InspectorSliderRow(title: "Ambient Underlay", value: $coordinator.config.backgroundBleed, range: ASCIIVisualConfig.backgroundBleedRange, format: "%.2f")
-                Divider()
                 InspectorSliderRow(title: "Brightness", value: $coordinator.config.brightness, range: ASCIIVisualConfig.brightnessRange, format: "%+.2f")
                 InspectorSliderRow(title: "Contrast", value: $coordinator.config.contrast, range: ASCIIVisualConfig.contrastRange, format: "%.2f")
                 InspectorSliderRow(title: "Gamma", value: $coordinator.config.gamma, range: ASCIIVisualConfig.gammaRange, format: "%.2f")
-            }
-
-            InsetGroupCard {
-                SectionHeaderLabel(title: "Playback & Power", systemImage: "bolt.batteryblock")
-
-                InspectorSliderRow(title: "FPS Cap", value: $coordinator.config.maxFPS, range: ASCIIVisualConfig.fpsRange, format: "%.0f FPS")
-
-                Toggle("Pause in Low Power Mode", isOn: $coordinator.config.pauseOnLowPower)
-                    .font(.system(size: 12))
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-
-                if coordinator.currentMediaKind?.isAnimated == true {
-                    Button {
-                        coordinator.toggleUserPause()
-                    } label: {
-                        Label(
-                            coordinator.isUserPaused ? "Resume Playback" : "Pause Playback",
-                            systemImage: coordinator.isUserPaused ? "play.fill" : "pause.fill"
-                        )
-                        .frame(maxWidth: .infinity)
-                    }
-                    .controlSize(.small)
-                }
-
-                HStack {
-                    Text("Active Displays")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("\(coordinator.activeDisplayCount) of \(coordinator.connectedDisplays.count)")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
+                Divider()
+                InspectorSliderRow(title: "Sharpness", value: $coordinator.config.sharpness, range: ASCIIVisualConfig.sharpnessRange, format: "%.2f")
+                InspectorSliderRow(title: "Vibrancy", value: $coordinator.config.saturation, range: ASCIIVisualConfig.saturationRange, format: "%.2f")
+                InspectorSliderRow(title: "Ambient Underlay", value: $coordinator.config.backgroundBleed, range: ASCIIVisualConfig.backgroundBleedRange, format: "%.2f")
             }
         }
     }

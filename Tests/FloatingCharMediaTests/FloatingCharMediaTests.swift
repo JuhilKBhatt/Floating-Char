@@ -199,6 +199,35 @@ struct FloatingCharMediaTests {
         #expect(tex.pixelFormat == .rgba16Float)
     }
 
+    @Test("VideoFrameProvider loops seamlessly via zero-tolerance replay and supports manual replayFromStart")
+    @MainActor
+    func videoFastReplayLooping() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("short-loop.mov")
+        try await writeTinyMOV(to: url) // ~0.4s clip at 10fps
+
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let provider = try await VideoFrameProvider(url: url, device: device, preferDeepColor: true)
+        #expect(provider.durationSeconds > 0.2)
+        provider.play()
+
+        var sawLoop = false
+        for _ in 0..<80 {
+            _ = provider.copyLatestFrame()
+            if provider.loopCount >= 1 {
+                sawLoop = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(sawLoop)
+        provider.replayFromStart()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        provider.stop()
+    }
+
     @Test("Typed MediaErrors are thrown for missing, unsupported, and corrupt files")
     func errorHandling() throws {
         let dir = try makeTempDir()

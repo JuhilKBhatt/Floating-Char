@@ -22,11 +22,14 @@
   - **HD detail & tone controls**: Retina-aware density presets (`Ultra HD`, `HD`, `Balanced`, `Retro`), `Sharpness`, `Vibrancy (Saturation)`, `Ambient Underlay`, `Brightness`, `Contrast`, `Gamma`, and `Fit` / `Fill` scaling.
 
 - **Desktop Wallpaper Engine**
-  - **Automatic & manual multi-display**: `Automatic` mirrors live ASCII across all connected displays (including hot-plugged monitors); `Manual` lets users select exact screens by stable hardware UUID (`CGDisplayCreateUUIDFromDisplayID`), tearing down windows on unselected screens to reveal the native macOS wallpaper at 0% GPU cost.
+  - **Automatic & manual multi-display**: `Automatic` mirrors live ASCII across all connected displays (including hot-plugged monitors); `Manual` lets users select exact screens ON/OFF by stable hardware UUID (`CGDisplayCreateUUIDFromDisplayID`), tearing down windows on unselected screens to reveal the native macOS wallpaper at 0% GPU cost.
+  - **Multi-display wallpaper modes**: `Mirror` (shared wallpaper on all enabled displays), `Span` (one continuous wallpaper overlapped across the physical multi-display layout via normalized `ViewportRegion` UV slicing), and `Per Display` (independent photo/GIF/video sessions per monitor).
+  - **120 Hz ProMotion & instant replay**: Frame driver uses `NSScreen.displayLink` (`CAFrameRateRange` up to `120 Hz`, default `60 Hz`); videos loop seamlessly via a single `AVPlayer` + zero-tolerance seek with manual Replay support.
+  - **Settings & telemetry**: Dedicated **Settings** tab showing live CPU%, physical memory (MB), Metal GPU ms/frame, live FPS, version number (`1.3.0`), and refresh-rate / reset controls, paired with a custom vector `BrandLogo` menu bar icon.
   - **Per-display desktop windows**: One borderless `NSWindow` per active `NSScreen` at `CGWindowLevelForKey(.desktopWindow) + 1` (above system wallpaper / `WallpaperAgent`, strictly below Finder desktop icons).
   - **Click-through & Space pinning**: `ignoresMouseEvents = true` and `collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]`.
   - **Dynamic display topology**: Handles hot-plug, unplug, resolution changes, and Retina scale updates via `NSApplication.didChangeScreenParametersNotification`.
-  - **Non-blocking on-demand rendering**: Layer-hosted `DesktopMetalView` (`CAMetalLayer.nextDrawable()`, triple-buffered) with `maxInFlightFrames = 2` GPU coalescing so rapid slider drags update smoothly with zero stalls.
+  - **Non-blocking on-demand rendering**: Layer-hosted `DesktopMetalView` (`CAMetalLayer.nextDrawable()`, triple-buffered) with `maxInFlightFrames = 3` GPU coalescing so rapid slider drags update smoothly with zero stalls.
 
 - **Battery & Performance Governor (`PlaybackGovernor`)**
   - **Frame-rate capping**: Default `24–30 FPS` playback ceiling for animated media; zero timers for static photos.

@@ -1,7 +1,7 @@
 import FloatingCharCore
 import SwiftUI
 
-/// Visual Preset Gallery, Retina Density selector, and 10-bit/16-bit Multi-Color card stack.
+/// Visual Preset Gallery, exact-saving Retina Density selector, and 10-bit/16-bit Multi-Color card stack.
 struct StyleControlsView: View {
     @ObservedObject var coordinator: WallpaperCoordinator
     @State private var tintHue: Double = 0.38
@@ -20,19 +20,25 @@ struct StyleControlsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             InsetGroupCard {
-                SectionHeaderLabel(title: "Visual Presets", systemImage: "sparkles")
+                HStack {
+                    SectionHeaderLabel(title: "Visual Presets", systemImage: "sparkles")
+                    Spacer()
+                    Text("Keeps Fine-Tune")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                }
                 presetGrid
             }
 
             InsetGroupCard {
                 SectionHeaderLabel(title: "Resolution & Density", systemImage: "square.grid.3x3")
-                Picker("Density", selection: densityBinding) {
+
+                // Explicit buttons ensure clicking any preset always applies & saves exact cell width.
+                HStack(spacing: 5) {
                     ForEach(HDDensityPreset.allCases, id: \.self) { preset in
-                        Text(preset.displayName).tag(preset)
+                        densityButton(preset)
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
 
                 InspectorSliderRow(
                     title: "Cell Size",
@@ -82,6 +88,21 @@ struct StyleControlsView: View {
                 }
             }
         }
+    }
+
+    private func densityButton(_ preset: HDDensityPreset) -> some View {
+        let isActive = abs(coordinator.config.cellWidth - preset.cellWidthPoints) < 0.05
+        return Button {
+            coordinator.setCellWidthPreset(preset)
+        } label: {
+            Text(preset.displayName)
+                .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+        }
+        .buttonStyle(.bordered)
+        .tint(isActive ? Color.accentColor : Color.secondary)
+        .controlSize(.mini)
     }
 
     private var presetGrid: some View {
@@ -184,17 +205,6 @@ struct StyleControlsView: View {
         case .amber:
             [Color(red: 0.08, green: 0.03, blue: 0.00), Color(red: 0.56, green: 0.24, blue: 0.02), Color(red: 0.98, green: 0.64, blue: 0.12), Color(red: 1.0, green: 0.95, blue: 0.76)]
         }
-    }
-
-    private var densityBinding: Binding<HDDensityPreset> {
-        Binding(
-            get: {
-                HDDensityPreset.allCases.min {
-                    abs($0.cellWidthPoints - coordinator.config.cellWidth) < abs($1.cellWidthPoints - coordinator.config.cellWidth)
-                } ?? .hd
-            },
-            set: { coordinator.config.cellWidth = $0.cellWidthPoints }
-        )
     }
 
     private var nonDismissingTintControls: some View {

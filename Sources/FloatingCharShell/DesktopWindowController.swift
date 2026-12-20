@@ -6,6 +6,23 @@ import FloatingCharRenderer
 import Metal
 import QuartzCore
 
+/// Per-display render payload supporting Mirror, Span (overlap), and Separate wallpapers.
+public struct DisplayDrawPayload {
+    public let sourceTexture: MTLTexture
+    public let viewportRegion: ViewportRegion
+    public let framingViewportSize: CGSize?
+
+    public init(
+        sourceTexture: MTLTexture,
+        viewportRegion: ViewportRegion = .full,
+        framingViewportSize: CGSize? = nil
+    ) {
+        self.sourceTexture = sourceTexture
+        self.viewportRegion = viewportRegion
+        self.framingViewportSize = framingViewportSize
+    }
+}
+
 /// Layer-hosted `NSView` backed directly by a triple-buffered `CAMetalLayer`.
 /// Unlike `MTKView.currentDrawable` (which caches a single zombie drawable when `isPaused = true`),
 /// calling `metalLayer.nextDrawable()` acquires a fresh drawable on every on-demand render pass.
@@ -68,16 +85,18 @@ final class DesktopMetalView: NSView {
 }
 
 /// Manages one borderless, click-through desktop `NSWindow` and layer-hosted `DesktopMetalView`
-/// per `NSScreen` with non-blocking in-flight frame coalescing.
+/// per enabled `NSScreen` with non-blocking in-flight frame coalescing and GPU telemetry.
 @MainActor
 public final class DesktopWindowController: NSObject {
     private final class ScreenEntry {
+        var descriptor: DisplayDescriptor
         var spec: ScreenWindowSpec
         let window: NSWindow
         let metalView: DesktopMetalView
         var currentColorDepth: ColorDepth
 
-        init(spec: ScreenWindowSpec, window: NSWindow, metalView: DesktopMetalView, colorDepth: ColorDepth) {
+        init(descriptor: DisplayDescriptor, spec: ScreenWindowSpec, window: NSWindow, metalView: DesktopMetalView, colorDepth: ColorDepth) {
+            self.descriptor = descriptor
             self.spec = spec
             self.window = window
             self.metalView = metalView
@@ -85,20 +104,30 @@ public final class DesktopWindowController: NSObject {
         }
     }
 
-    private struct PendingDraw {
-        let sourceTexture: MTLTexture
-        let config: ASCIIVisualConfig
-        let activeDisplayIDs: Set<CGDirectDisplayID>?
-    }
-
     private let renderer: ASCIIRenderer
     private let framebufferOnly: Bool
     private var entries: [CGDirectDisplayID: ScreenEntry] = [:]
     private nonisolated(unsafe) var screenObserver: NSObjectProtocol?
 
-    private static let maxInFlightFrames = 2
+    private static let maxInFlightFrames = 3
     private var inFlightCount = 0
-    private var pendingDraw: PendingDraw?
+    private var pendingPayloads: [CGDirectDisplayID: DisplayDrawPayload] = [:]
+    private var pendingConfig: ASCIIVisualConfig?
+
+    // Real-time GPU & FPS telemetry.
+    public private(set) var lastGPUMilliseconds: Double = 0
+    private var presentTimestamps: [CFTimeInterval] = []
+    private var lastPresentTime: CFTimeInterval = 0
+
+    public var measuredFPS: Double {
+        let now = CACurrentMediaTime()
+        guard lastPresentTime > 0, now - lastPresentTime < 1.25 else {
+            return 0
+        }
+        let cutoff = now - 1.0
+        let count = presentTimestamps.count(where: { $0 >= cutoff })
+        return Double(count)
+    }
 
     /// Retains the most recently presented drawable texture per display (used by tests when `framebufferOnly == false`).
     internal private(set) var lastPresentedTextures: [CGDirectDisplayID: MTLTexture] = [:]
@@ -110,6 +139,10 @@ public final class DesktopWindowController: NSObject {
     public var onDisplaysChanged: (([DisplayDescriptor], Set<CGDirectDisplayID>) -> Void)?
     public var connectedDisplayIDs: Set<CGDirectDisplayID> {
         Set(entries.keys)
+    }
+
+    public var enabledDisplays: [DisplayDescriptor] {
+        selectionConfig.enabledDisplays(from: connectedDisplays)
     }
 
     public init(
@@ -167,6 +200,7 @@ public final class DesktopWindowController: NSObject {
         }
         connectedDisplays = discovered
 
+        let descriptorMap = Dictionary(uniqueKeysWithValues: discovered.map { ($0.displayID, $0) })
         let enabled = selectionConfig.enabledDisplays(from: discovered)
         let specs = enabled.map { descriptor in
             ScreenWindowSpec(
@@ -184,10 +218,14 @@ public final class DesktopWindowController: NSObject {
             entries[id]?.window.close()
             entries.removeValue(forKey: id)
             lastPresentedTextures.removeValue(forKey: id)
+            pendingPayloads.removeValue(forKey: id)
         }
 
         for spec in diff.toUpdate {
             guard let entry = entries[spec.displayID] else { continue }
+            if let desc = descriptorMap[spec.displayID] {
+                entry.descriptor = desc
+            }
             entry.spec = spec
             entry.window.setFrame(spec.frame, display: false)
             entry.window.level = NSWindow.Level(rawValue: spec.windowLevel)
@@ -197,7 +235,8 @@ public final class DesktopWindowController: NSObject {
         }
 
         for spec in diff.toAdd {
-            let entry = makeEntry(for: spec, colorDepth: .tenBit)
+            guard let desc = descriptorMap[spec.displayID] else { continue }
+            let entry = makeEntry(descriptor: desc, spec: spec, colorDepth: .tenBit)
             entries[spec.displayID] = entry
             entry.window.orderFrontRegardless()
         }
@@ -207,30 +246,61 @@ public final class DesktopWindowController: NSObject {
         onDisplaysChanged?(discovered, activeIDs)
     }
 
-    /// Explicitly triggers a non-blocking, Retina-aware draw on each targeted display.
-    /// Acquires a fresh `CAMetalDrawable` via `metalLayer.nextDrawable()` on every draw pass.
+    /// Convenience single-texture draw (mirrors across all targeted displays).
     public func draw(
         sourceTexture: MTLTexture,
         config: ASCIIVisualConfig,
         activeDisplayIDs: Set<CGDirectDisplayID>? = nil,
         waitUntilCompleted: Bool = false
     ) {
-        if !waitUntilCompleted && inFlightCount >= Self.maxInFlightFrames {
-            pendingDraw = PendingDraw(
-                sourceTexture: sourceTexture,
-                config: config,
-                activeDisplayIDs: activeDisplayIDs
-            )
-            return
-        }
+        draw(
+            payloadForDisplay: { _ in DisplayDrawPayload(sourceTexture: sourceTexture) },
+            config: config,
+            activeDisplayIDs: activeDisplayIDs,
+            waitUntilCompleted: waitUntilCompleted
+        )
+    }
 
-        let targetFormat = ASCIIRenderer.pixelFormat(for: config.colorDepth)
-        var submitted = 0
-
+    /// Draws per-display payloads (supporting Mirror, Span/Overlap, and Separate wallpapers).
+    public func draw(
+        payloadForDisplay: (DisplayDescriptor) -> DisplayDrawPayload?,
+        config: ASCIIVisualConfig,
+        activeDisplayIDs: Set<CGDirectDisplayID>? = nil,
+        waitUntilCompleted: Bool = false
+    ) {
+        var resolved: [CGDirectDisplayID: DisplayDrawPayload] = [:]
         for (displayID, entry) in entries {
             if let active = activeDisplayIDs, !active.contains(displayID) {
                 continue
             }
+            if let payload = payloadForDisplay(entry.descriptor) {
+                resolved[displayID] = payload
+            }
+        }
+        guard !resolved.isEmpty else { return }
+
+        if !waitUntilCompleted && inFlightCount >= Self.maxInFlightFrames {
+            for (id, payload) in resolved {
+                pendingPayloads[id] = payload
+            }
+            pendingConfig = config
+            return
+        }
+
+        submit(payloads: resolved, config: config, waitUntilCompleted: waitUntilCompleted)
+    }
+
+    private func submit(
+        payloads: [CGDirectDisplayID: DisplayDrawPayload],
+        config: ASCIIVisualConfig,
+        waitUntilCompleted: Bool
+    ) {
+        let targetFormat = ASCIIRenderer.pixelFormat(for: config.colorDepth)
+        var submittedAny = false
+        let now = CACurrentMediaTime()
+
+        for (displayID, payload) in payloads {
+            guard let entry = entries[displayID] else { continue }
             if entry.currentColorDepth != config.colorDepth {
                 entry.metalView.applyColorDepth(config.colorDepth)
                 entry.currentColorDepth = config.colorDepth
@@ -251,44 +321,53 @@ public final class DesktopWindowController: NSObject {
             )
 
             inFlightCount += 1
-            submitted += 1
+            submittedAny = true
             lastPresentedTextures[displayID] = drawable.texture
             do {
                 try renderer.render(
-                    sourceTexture: sourceTexture,
+                    sourceTexture: payload.sourceTexture,
                     renderPassDescriptor: passDescriptor,
                     drawable: drawable,
                     viewportSize: entry.metalView.metalLayer.drawableSize,
                     backingScaleFactor: entry.spec.backingScaleFactor,
                     outputPixelFormat: targetFormat,
+                    viewportRegion: payload.viewportRegion,
+                    framingViewportSize: payload.framingViewportSize,
                     config: config,
                     waitUntilCompleted: waitUntilCompleted,
-                    completion: { [weak self] in
+                    completion: { [weak self] gpuMS in
                         Task { @MainActor [weak self] in
-                            self?.handleFrameCompleted()
+                            self?.handleFrameCompleted(gpuMS: gpuMS)
                         }
                     }
                 )
             } catch {
                 inFlightCount = max(0, inFlightCount - 1)
-                submitted = max(0, submitted - 1)
             }
         }
 
-        if submitted == 0 {
-            pendingDraw = nil
+        if submittedAny {
+            lastPresentTime = now
+            presentTimestamps.append(now)
+            let cutoff = now - 1.5
+            if presentTimestamps.count > 240 {
+                presentTimestamps.removeAll { $0 < cutoff }
+            }
         }
     }
 
-    private func handleFrameCompleted() {
+    private func handleFrameCompleted(gpuMS: Double) {
         inFlightCount = max(0, inFlightCount - 1)
-        if inFlightCount < Self.maxInFlightFrames, let next = pendingDraw {
-            pendingDraw = nil
-            draw(
-                sourceTexture: next.sourceTexture,
-                config: next.config,
-                activeDisplayIDs: next.activeDisplayIDs
-            )
+        if gpuMS > 0 {
+            lastGPUMilliseconds = lastGPUMilliseconds == 0
+                ? gpuMS
+                : (lastGPUMilliseconds * 0.75 + gpuMS * 0.25)
+        }
+        if inFlightCount < Self.maxInFlightFrames, let nextConfig = pendingConfig, !pendingPayloads.isEmpty {
+            let nextPayloads = pendingPayloads
+            pendingPayloads.removeAll()
+            pendingConfig = nil
+            submit(payloads: nextPayloads, config: nextConfig, waitUntilCompleted: false)
         }
     }
 
@@ -297,7 +376,8 @@ public final class DesktopWindowController: NSObject {
             NotificationCenter.default.removeObserver(observer)
             screenObserver = nil
         }
-        pendingDraw = nil
+        pendingPayloads.removeAll()
+        pendingConfig = nil
         lastPresentedTextures.removeAll()
         for entry in entries.values {
             entry.window.orderOut(nil)
@@ -306,7 +386,7 @@ public final class DesktopWindowController: NSObject {
         entries.removeAll()
     }
 
-    private func makeEntry(for spec: ScreenWindowSpec, colorDepth: ColorDepth) -> ScreenEntry {
+    private func makeEntry(descriptor: DisplayDescriptor, spec: ScreenWindowSpec, colorDepth: ColorDepth) -> ScreenEntry {
         let window = NSWindow(
             contentRect: spec.frame,
             styleMask: [.borderless],
@@ -331,7 +411,7 @@ public final class DesktopWindowController: NSObject {
         metalView.autoresizingMask = [.width, .height]
 
         window.contentView = metalView
-        return ScreenEntry(spec: spec, window: window, metalView: metalView, colorDepth: colorDepth)
+        return ScreenEntry(descriptor: descriptor, spec: spec, window: window, metalView: metalView, colorDepth: colorDepth)
     }
 
     static func displayID(for screen: NSScreen) -> CGDirectDisplayID? {

@@ -1,4 +1,5 @@
 import AppKit
+import ColorSync
 import CoreGraphics
 import FloatingCharCore
 import FloatingCharRenderer
@@ -102,13 +103,22 @@ public final class DesktopWindowController: NSObject {
     /// Retains the most recently presented drawable texture per display (used by tests when `framebufferOnly == false`).
     internal private(set) var lastPresentedTextures: [CGDirectDisplayID: MTLTexture] = [:]
 
+    public private(set) var connectedDisplays: [DisplayDescriptor] = []
+    public private(set) var selectionConfig: DisplaySelectionConfig
+
     public var onScreensChanged: ((Set<CGDirectDisplayID>) -> Void)?
+    public var onDisplaysChanged: (([DisplayDescriptor], Set<CGDirectDisplayID>) -> Void)?
     public var connectedDisplayIDs: Set<CGDirectDisplayID> {
         Set(entries.keys)
     }
 
-    public init(renderer: ASCIIRenderer, framebufferOnly: Bool = true) {
+    public init(
+        renderer: ASCIIRenderer,
+        selectionConfig: DisplaySelectionConfig = DisplaySelectionConfig(),
+        framebufferOnly: Bool = true
+    ) {
         self.renderer = renderer
+        self.selectionConfig = selectionConfig
         self.framebufferOnly = framebufferOnly
         super.init()
         reconcileScreens()
@@ -123,20 +133,46 @@ public final class DesktopWindowController: NSObject {
         }
     }
 
+    public func updateDisplaySelection(_ config: DisplaySelectionConfig) {
+        guard selectionConfig != config else { return }
+        selectionConfig = config
+        reconcileScreens()
+    }
+
     deinit {
         if let observer = screenObserver {
             NotificationCenter.default.removeObserver(observer)
         }
     }
 
-    /// Reconciles live `NSWindow` instances against currently attached `NSScreen`s.
+    /// Reconciles live `NSWindow` instances against currently attached `NSScreen`s
+    /// filtered by `selectionConfig` (automatic = all displays, manual = selected UUIDs).
     public func reconcileScreens() {
-        let specs = NSScreen.screens.compactMap { screen -> ScreenWindowSpec? in
+        let mainID = CGMainDisplayID()
+        let discovered: [DisplayDescriptor] = NSScreen.screens.compactMap { screen in
             guard let id = Self.displayID(for: screen) else { return nil }
-            return ScreenWindowSpec(
+            let uuid = Self.displayUUID(for: id)
+            return DisplayDescriptor(
                 displayID: id,
+                uuid: uuid,
+                name: screen.localizedName,
                 frame: screen.frame,
-                backingScaleFactor: screen.backingScaleFactor
+                backingScaleFactor: screen.backingScaleFactor,
+                isMain: id == mainID
+            )
+        }.sorted { lhs, rhs in
+            if lhs.isMain != rhs.isMain { return lhs.isMain }
+            if lhs.frame.minX != rhs.frame.minX { return lhs.frame.minX < rhs.frame.minX }
+            return lhs.displayID < rhs.displayID
+        }
+        connectedDisplays = discovered
+
+        let enabled = selectionConfig.enabledDisplays(from: discovered)
+        let specs = enabled.map { descriptor in
+            ScreenWindowSpec(
+                displayID: descriptor.displayID,
+                frame: descriptor.frame,
+                backingScaleFactor: descriptor.backingScaleFactor
             )
         }
 
@@ -166,7 +202,9 @@ public final class DesktopWindowController: NSObject {
             entry.window.orderFrontRegardless()
         }
 
-        onScreensChanged?(connectedDisplayIDs)
+        let activeIDs = connectedDisplayIDs
+        onScreensChanged?(activeIDs)
+        onDisplaysChanged?(discovered, activeIDs)
     }
 
     /// Explicitly triggers a non-blocking, Retina-aware draw on each targeted display.
@@ -298,5 +336,13 @@ public final class DesktopWindowController: NSObject {
 
     static func displayID(for screen: NSScreen) -> CGDirectDisplayID? {
         (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+
+    static func displayUUID(for displayID: CGDirectDisplayID) -> String {
+        if let uuidRef = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue(),
+           let string = CFUUIDCreateString(nil, uuidRef) as String? {
+            return string
+        }
+        return String(displayID)
     }
 }

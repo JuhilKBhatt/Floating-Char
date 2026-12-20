@@ -4,6 +4,7 @@ import Foundation
 /// Persists `ASCIIVisualConfig` and the selected media URL (via security-scoped bookmark) in `UserDefaults`.
 public final class AppSettingsStore {
     private static let configKey = "floatingChar.visualConfig"
+    private static let displaySelectionKey = "floatingChar.displaySelection"
     private static let bookmarkKey = "floatingChar.mediaBookmark"
     private static let pathFallbackKey = "floatingChar.mediaPathFallback"
 
@@ -31,6 +32,25 @@ public final class AppSettingsStore {
     public func resetConfig() -> ASCIIVisualConfig {
         let fresh = ASCIIVisualConfig()
         defaults.removeObject(forKey: Self.configKey)
+        return fresh
+    }
+
+    public func loadDisplaySelection() -> DisplaySelectionConfig {
+        guard let data = defaults.data(forKey: Self.displaySelectionKey),
+              let decoded = try? decoder.decode(DisplaySelectionConfig.self, from: data) else {
+            return DisplaySelectionConfig()
+        }
+        return decoded
+    }
+
+    public func saveDisplaySelection(_ selection: DisplaySelectionConfig) {
+        guard let data = try? encoder.encode(selection) else { return }
+        defaults.set(data, forKey: Self.displaySelectionKey)
+    }
+
+    public func resetDisplaySelection() -> DisplaySelectionConfig {
+        let fresh = DisplaySelectionConfig()
+        defaults.removeObject(forKey: Self.displaySelectionKey)
         return fresh
     }
 

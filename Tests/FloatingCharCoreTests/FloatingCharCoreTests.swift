@@ -222,4 +222,49 @@ struct FloatingCharCoreTests {
         let offScreen = CGRect(x: 2000, y: 2000, width: 1000, height: 1000)
         #expect(OcclusionCalculator.coverageFraction(screenFrame: screen, windowFrames: [offScreen]) == 0)
     }
+
+    @Test("ASCIIVisualConfig empty JSON decodes identically to default initializer")
+    func emptyJSONMatchesDefaults() throws {
+        let decoded = try JSONDecoder().decode(ASCIIVisualConfig.self, from: Data("{}".utf8))
+        #expect(decoded == ASCIIVisualConfig())
+    }
+
+    @Test("DisplaySelectionConfig supports automatic mirroring, manual selection, and Codable round-trip")
+    func displaySelectionModes() throws {
+        let builtIn = DisplayDescriptor(displayID: 1, uuid: "uuid-builtin", name: "Built-in", frame: CGRect(x: 0, y: 0, width: 1512, height: 982), backingScaleFactor: 2, isMain: true)
+        let external = DisplayDescriptor(displayID: 2, uuid: "uuid-ext", name: "Studio Display", frame: CGRect(x: 1512, y: 0, width: 2560, height: 1440), backingScaleFactor: 2, isMain: false)
+        let connected = [builtIn, external]
+
+        // Automatic enables all connected displays including newly added monitors.
+        var config = DisplaySelectionConfig()
+        #expect(config.mode == .automatic)
+        #expect(config.enabledDisplays(from: connected) == connected)
+        #expect(config.isDisplayEnabled("uuid-future"))
+
+        // Toggling a display in Automatic switches to Manual excluding only that display.
+        config.toggleDisplay("uuid-ext", connected: connected)
+        #expect(config.mode == .manual)
+        #expect(config.enabledDisplays(from: connected) == [builtIn])
+
+        // Toggling back on adds it in Manual mode.
+        config.toggleDisplay("uuid-ext", connected: connected)
+        #expect(config.enabledDisplays(from: connected).count == 2)
+
+        // Switching Automatic -> Manual with empty selection seeds all connected displays.
+        var fresh = DisplaySelectionConfig(mode: .automatic, selectedDisplayUUIDs: [])
+        fresh.setMode(.manual, connected: connected)
+        #expect(fresh.mode == .manual)
+        #expect(fresh.selectedDisplayUUIDs == ["uuid-builtin", "uuid-ext"])
+
+        fresh.selectOnlyMain(connected: connected)
+        #expect(fresh.enabledDisplays(from: connected) == [builtIn])
+
+        fresh.selectAll(connected: connected)
+        #expect(fresh.enabledDisplays(from: connected).count == 2)
+
+        let data = try JSONEncoder().encode(fresh)
+        let decoded = try JSONDecoder().decode(DisplaySelectionConfig.self, from: data)
+        #expect(decoded == fresh)
+        #expect(builtIn.resolutionText == "3024×1964 · 2×")
+    }
 }

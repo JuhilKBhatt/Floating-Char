@@ -2,116 +2,153 @@ import AppKit
 import FloatingCharCore
 import SwiftUI
 
-private enum RampPreset: String, CaseIterable, Identifiable {
-    case dense, standard, minimal, blocks, custom
+private enum InspectorTab: String, CaseIterable, Identifiable {
+    case style
+    case fineTune
+    case displays
+
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .dense: "Dense"
-        case .standard: "Standard"
-        case .minimal: "Minimal"
-        case .blocks: "Blocks"
-        case .custom: "Custom"
-        }
-    }
-
-    static func from(_ ramp: CharacterRamp) -> RampPreset {
-        switch ramp {
-        case .dense: .dense
-        case .standard: .standard
-        case .minimal: .minimal
-        case .blocks: .blocks
-        case .custom: .custom
+        case .style: "Style"
+        case .fineTune: "Fine-Tune"
+        case .displays: "Displays"
         }
     }
 }
 
-/// Shared HD ASCII control panel used inside both the menu bar popover and detached Inspector window.
+/// Apple macOS Sonoma/Sequoia–styled control surface shared by both the menu bar popover
+/// and the detachable translucent Inspector window.
 public struct MenuBarView: View {
     @ObservedObject private var coordinator: WallpaperCoordinator
     private let onPopOut: (() -> Void)?
+    private let onToggleAlwaysOnTop: (() -> Void)?
+    private let isAlwaysOnTop: Bool
 
-    @State private var customRampText: String = CharacterRamp.standardCharacters
-    @State private var tintHue: Double = 0.38
+    @State private var selectedTab: InspectorTab = .style
 
-    private static let swatchColors: [(name: String, color: FloatingCharCore.RGBColor)] = [
-        ("Green", .terminalGreen),
-        ("Cyan", .electricCyan),
-        ("Magenta", .neonMagenta),
-        ("Amber", .warmAmber),
-        ("Violet", .royalViolet),
-        ("Coral", .coralRed),
-        ("Ice", .iceBlue),
-        ("White", .white)
-    ]
-
-    public init(coordinator: WallpaperCoordinator, onPopOut: (() -> Void)? = nil) {
+    public init(
+        coordinator: WallpaperCoordinator,
+        onPopOut: (() -> Void)? = nil,
+        isAlwaysOnTop: Bool = false,
+        onToggleAlwaysOnTop: (() -> Void)? = nil
+    ) {
         self.coordinator = coordinator
         self.onPopOut = onPopOut
-        if case .custom(let chars) = coordinator.config.ramp {
-            _customRampText = State(initialValue: chars)
-        }
+        self.isAlwaysOnTop = isAlwaysOnTop
+        self.onToggleAlwaysOnTop = onToggleAlwaysOnTop
     }
 
     public var body: some View {
         VStack(spacing: 0) {
             headerSection
+                .padding(.horizontal, 16)
+                .padding(.top, onPopOut == nil ? 10 : 14)
+                .padding(.bottom, 12)
+
+            mediaHeroCard
                 .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.bottom, 12)
+
+            Picker("Section", selection: $selectedTab) {
+                ForEach(InspectorTab.allCases) { tab in
+                    Text(tab.label).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+
             Divider()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    mediaSection
-                    Divider()
-                    presetsSection
-                    Divider()
-                    hdColorSection
-                    Divider()
-                    glyphSection
-                    Divider()
-                    playbackSection
+                Group {
+                    switch selectedTab {
+                    case .style:
+                        StyleControlsView(coordinator: coordinator)
+                    case .fineTune:
+                        FineTuneAndPowerView(coordinator: coordinator)
+                    case .displays:
+                        DisplaySelectorView(coordinator: coordinator)
+                    }
                 }
                 .padding(14)
             }
 
             Divider()
+
             footerSection
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 10)
         }
-        .frame(minWidth: 320, idealWidth: onPopOut == nil ? 360 : 340, maxHeight: onPopOut == nil ? 900 : 580)
+        .frame(
+            minWidth: 356,
+            idealWidth: onPopOut == nil ? 396 : 368,
+            maxHeight: onPopOut == nil ? 960 : 620
+        )
     }
 
     private var headerSection: some View {
-        HStack(spacing: 8) {
-            statusBadge
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.accentColor, Color.indigo],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 34, height: 34)
+                Image(systemName: "textformat.abc")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text("Floating-Char")
-                        .font(.headline)
-                    Text(coordinator.config.colorDepth.shortBadge)
-                        .font(.system(size: 9, weight: .bold))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(.secondary.opacity(0.18)))
+                        .font(.system(size: 14, weight: .semibold))
+                    AppleStatusPill(text: coordinator.config.colorDepth.shortBadge, tint: .accentColor)
                 }
-                Text(statusText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 6.5, height: 6.5)
+                    Text(statusSubtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
+
             Spacer()
+
             if coordinator.isLoadingMedia {
                 ProgressView()
                     .controlSize(.small)
             }
+
+            if let onToggleAlwaysOnTop {
+                Button {
+                    onToggleAlwaysOnTop()
+                } label: {
+                    Image(systemName: isAlwaysOnTop ? "pin.fill" : "pin")
+                        .foregroundStyle(isAlwaysOnTop ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help(isAlwaysOnTop ? "Unpin Inspector window" : "Keep Inspector on top")
+            }
+
             if let onPopOut {
                 Button {
                     onPopOut()
                 } label: {
                     Image(systemName: "macwindow.on.rectangle")
+                        .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.borderless)
                 .help("Open floating Inspector window")
@@ -119,312 +156,147 @@ public struct MenuBarView: View {
         }
     }
 
-    private var statusText: String {
-        if coordinator.isLoadingMedia { return "Loading wallpaper…" }
-        if let kind = coordinator.currentMediaKind {
-            if kind == .photo { return "Static photo · 0% idle" }
-            if coordinator.decision.shouldAnimate {
-                return "\(kind.rawValue.uppercased()) · ≤\(Int(coordinator.decision.effectiveFPS)) FPS"
-            }
-            let reason = coordinator.decision.pauseReasons.first?.displayLabel ?? "Paused"
-            return "Paused: \(reason)"
-        }
-        return "Choose a photo, GIF, or video"
-    }
-
-    private var statusBadge: some View {
-        Circle()
-            .fill(badgeColor)
-            .frame(width: 9, height: 9)
-    }
-
-    private var badgeColor: Color {
+    private var statusDotColor: Color {
         if coordinator.isLoadingMedia { return .yellow }
+        if !coordinator.connectedDisplays.isEmpty && coordinator.activeDisplayCount == 0 { return .orange }
         if coordinator.currentMediaKind == .photo { return .blue }
         if coordinator.decision.shouldAnimate { return .green }
         return .orange
     }
 
-    private var mediaSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Button("Choose Media…") {
+    private var statusSubtitle: String {
+        if coordinator.isLoadingMedia { return "Loading wallpaper…" }
+        if !coordinator.connectedDisplays.isEmpty && coordinator.activeDisplayCount == 0 {
+            return "No displays selected"
+        }
+        guard let kind = coordinator.currentMediaKind else {
+            return "Select a photo, GIF, or video"
+        }
+        let displaySuffix = coordinator.connectedDisplays.count > 1
+            ? " · \(coordinator.activeDisplayCount)/\(coordinator.connectedDisplays.count) displays"
+            : ""
+        if kind == .photo {
+            return "Static photo · 0% idle\(displaySuffix)"
+        }
+        if coordinator.decision.shouldAnimate {
+            return "\(kind.rawValue.uppercased()) · ≤\(Int(coordinator.decision.effectiveFPS)) FPS\(displaySuffix)"
+        }
+        let reason = coordinator.decision.pauseReasons.first?.displayLabel ?? "Paused"
+        return "\(reason)\(displaySuffix)"
+    }
+
+    private var mediaHeroCard: some View {
+        InsetGroupCard(padding: 10) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: mediaIconName)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(coordinator.currentMediaURL == nil ? Color.secondary : Color.accentColor)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(coordinator.currentMediaURL?.lastPathComponent ?? "No Wallpaper Selected")
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(mediaMetaLine)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                if coordinator.currentMediaURL != nil {
+                    HStack(spacing: 3) {
+                        Button {
+                            Task { await coordinator.loadAdjacentMedia(offset: -1) }
+                        } label: {
+                            Image(systemName: "chevron.left")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Previous wallpaper in folder")
+
+                        Button {
+                            Task { await coordinator.loadAdjacentMedia(offset: 1) }
+                        } label: {
+                            Image(systemName: "chevron.right")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Next wallpaper in folder")
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
                     coordinator.pickMediaWithPanel()
+                } label: {
+                    Label("Choose Media…", systemImage: "folder")
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
 
                 if coordinator.currentMediaURL != nil {
                     Button {
-                        Task { await coordinator.loadAdjacentMedia(offset: -1) }
-                    } label: {
-                        Image(systemName: "chevron.left")
-                    }
-                    .controlSize(.small)
-                    .help("Previous media in folder")
-
-                    Button {
-                        Task { await coordinator.loadAdjacentMedia(offset: 1) }
-                    } label: {
-                        Image(systemName: "chevron.right")
-                    }
-                    .controlSize(.small)
-                    .help("Next media in folder")
-
-                    Spacer()
-                    Button("Clear") {
                         coordinator.clearMedia()
+                    } label: {
+                        Image(systemName: "xmark")
                     }
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
-                }
-            }
-
-            if let url = coordinator.currentMediaURL {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(url.lastPathComponent)
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if !coordinator.mediaDetailText.isEmpty {
-                        Text(coordinator.mediaDetailText)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
+                    .help("Clear wallpaper")
                 }
             }
 
             if let err = coordinator.lastErrorMessage {
-                Text(err)
-                    .font(.caption)
+                Label(err, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10.5))
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    private var presetsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Quick Presets")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            HStack(spacing: 5) {
-                ForEach(StylePreset.allCases) { preset in
-                    Button(preset.displayName) {
-                        coordinator.applyPreset(preset)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                }
-            }
+    private var mediaIconName: String {
+        switch coordinator.currentMediaKind {
+        case .photo: "photo.fill"
+        case .gif: "sparkles.rectangle.stack.fill"
+        case .video: "film.fill"
+        case .none: "photo.badge.plus"
         }
     }
 
-    private var hdColorSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("HD & Multi-Color")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            HStack(spacing: 4) {
-                ForEach(HDDensityPreset.allCases, id: \.self) { preset in
-                    densityButton(preset)
-                }
-            }
-
-            labeledSlider("Cell Size", value: $coordinator.config.cellWidth, range: ASCIIVisualConfig.cellWidthRange, format: "%.1f pt")
-
-            Picker("Color Depth", selection: $coordinator.config.colorDepth) {
-                ForEach(ColorDepth.allCases, id: \.self) { depth in
-                    Text(depth.displayName).tag(depth)
-                }
-            }
-            .controlSize(.small)
-
-            Picker("Color Mode", selection: $coordinator.config.colorMode) {
-                ForEach(ColorMode.allCases, id: \.self) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            }
-            .controlSize(.small)
-
-            if coordinator.config.colorMode == .palette {
-                Picker("Palette", selection: $coordinator.config.palette) {
-                    ForEach(ColorPalette.allCases, id: \.self) { pal in
-                        Text(pal.displayName).tag(pal)
-                    }
-                }
-                .controlSize(.small)
-            }
-
-            if coordinator.config.colorMode == .tinted || coordinator.config.colorMode == .inverted {
-                nonDismissingTintControls
-            }
-
-            if coordinator.config.colorMode == .fullColor {
-                Toggle("Per-Pixel HD Color", isOn: $coordinator.config.perPixelColor)
-                    .controlSize(.small)
-            }
-
-            labeledSlider("Sharpness", value: $coordinator.config.sharpness, range: ASCIIVisualConfig.sharpnessRange, format: "%.2f")
-            labeledSlider("Vibrancy", value: $coordinator.config.saturation, range: ASCIIVisualConfig.saturationRange, format: "%.2f")
-            labeledSlider("Ambient Underlay", value: $coordinator.config.backgroundBleed, range: ASCIIVisualConfig.backgroundBleedRange, format: "%.2f")
+    private var mediaMetaLine: String {
+        if !coordinator.mediaDetailText.isEmpty {
+            return coordinator.mediaDetailText
         }
-    }
-
-    /// Swatch presets + inline hue slider avoid macOS `ColorPicker` closing `MenuBarExtra(.window)`.
-    private var nonDismissingTintControls: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                ForEach(Self.swatchColors, id: \.name) { item in
-                    swatchButton(name: item.name, color: item.color)
-                }
-            }
-            labeledSlider("Tint Hue", value: $tintHue, range: 0...1, format: "%.2f")
-                .onChange(of: tintHue) { _, newValue in
-                    coordinator.config.tintColor = FloatingCharCore.RGBColor.fromHSV(hue: newValue)
-                }
-        }
-    }
-
-    private func densityButton(_ preset: HDDensityPreset) -> some View {
-        let isActive = abs(coordinator.config.cellWidth - preset.cellWidthPoints) < 0.4
-        return Button(preset.displayName) {
-            coordinator.config.cellWidth = preset.cellWidthPoints
-        }
-        .buttonStyle(.bordered)
-        .tint(isActive ? Color.accentColor : Color.secondary)
-        .controlSize(.mini)
-    }
-
-    private func swatchButton(name: String, color: FloatingCharCore.RGBColor) -> some View {
-        let isSelected: Bool = coordinator.config.tintColor == color
-        let strokeColor: Color = Color.primary.opacity(isSelected ? 0.9 : 0.2)
-        let lineWidth: CGFloat = isSelected ? 2 : 1
-        let fillColor = Color(red: color.red, green: color.green, blue: color.blue)
-        return Button {
-            coordinator.config.tintColor = color
-        } label: {
-            Circle()
-                .fill(fillColor)
-                .frame(width: 16, height: 16)
-                .overlay(
-                    Circle().strokeBorder(strokeColor, lineWidth: lineWidth)
-                )
-        }
-        .buttonStyle(.plain)
-        .help(name)
-    }
-
-    private var glyphSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Glyphs & Tone")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            Picker("Ramp", selection: rampPresetBinding) {
-                ForEach(RampPreset.allCases) { preset in
-                    Text(preset.label).tag(preset)
-                }
-            }
-            .controlSize(.small)
-            .onChange(of: coordinator.config.ramp) { _, newRamp in
-                if case .custom(let chars) = newRamp, customRampText != chars {
-                    customRampText = chars
-                }
-            }
-
-            if case .custom = coordinator.config.ramp {
-                TextField("Dark → Bright", text: $customRampText)
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.small)
-                    .onChange(of: customRampText) { _, newValue in
-                        coordinator.config.ramp = .custom(newValue)
-                    }
-            }
-
-            Picker("Font", selection: $coordinator.config.fontName) {
-                ForEach(ASCIIVisualConfig.supportedFonts, id: \.id) { font in
-                    Text(font.label).tag(font.id)
-                }
-            }
-            .controlSize(.small)
-
-            Picker("Scale", selection: $coordinator.config.scalingMode) {
-                ForEach(ScalingMode.allCases, id: \.self) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .controlSize(.small)
-
-            labeledSlider("Brightness", value: $coordinator.config.brightness, range: ASCIIVisualConfig.brightnessRange, format: "%+.2f")
-            labeledSlider("Contrast", value: $coordinator.config.contrast, range: ASCIIVisualConfig.contrastRange, format: "%.2f")
-            labeledSlider("Gamma", value: $coordinator.config.gamma, range: ASCIIVisualConfig.gammaRange, format: "%.2f")
-        }
-    }
-
-    private var playbackSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            labeledSlider("FPS Cap", value: $coordinator.config.maxFPS, range: ASCIIVisualConfig.fpsRange, format: "%.0f FPS")
-
-            Toggle("Pause in Low Power Mode", isOn: $coordinator.config.pauseOnLowPower)
-                .controlSize(.small)
-
-            if coordinator.currentMediaKind?.isAnimated == true {
-                Button(coordinator.isUserPaused ? "Resume Playback" : "Pause Playback") {
-                    coordinator.toggleUserPause()
-                }
-                .controlSize(.small)
-            }
-        }
+        return "PNG, JPEG, HEIC, AVIF, TIFF, GIF, MP4, MOV"
     }
 
     private var footerSection: some View {
         HStack {
-            Button("Reset Defaults") {
+            Button("Reset Style") {
                 coordinator.resetDefaults()
             }
-            .controlSize(.small)
+            .buttonStyle(.borderless)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+
             Spacer()
+
             Button("Quit") {
                 coordinator.shutdown()
                 NSApp.terminate(nil)
             }
-            .controlSize(.small)
+            .buttonStyle(.borderless)
+            .font(.system(size: 11.5, weight: .medium))
         }
-    }
-
-    private func labeledSlider(
-        _ title: String,
-        value: Binding<Double>,
-        range: ClosedRange<Double>,
-        format: String
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(title).font(.caption)
-                Spacer()
-                Text(String(format: format, value.wrappedValue))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            Slider(value: value, in: range)
-                .controlSize(.mini)
-        }
-    }
-
-    private var rampPresetBinding: Binding<RampPreset> {
-        Binding(
-            get: { RampPreset.from(coordinator.config.ramp) },
-            set: { preset in
-                switch preset {
-                case .dense: coordinator.config.ramp = .dense
-                case .standard: coordinator.config.ramp = .standard
-                case .minimal: coordinator.config.ramp = .minimal
-                case .blocks: coordinator.config.ramp = .blocks
-                case .custom: coordinator.config.ramp = .custom(customRampText)
-                }
-            }
-        )
     }
 }

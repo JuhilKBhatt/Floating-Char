@@ -22,10 +22,11 @@
   - **HD detail & tone controls**: Retina-aware density presets (`Ultra HD`, `HD`, `Balanced`, `Retro`), `Sharpness`, `Vibrancy (Saturation)`, `Ambient Underlay`, `Brightness`, `Contrast`, `Gamma`, and `Fit` / `Fill` scaling.
 
 - **Desktop Wallpaper Engine**
-  - **Per-display desktop windows**: One borderless `NSWindow` per connected `NSScreen` at `CGWindowLevelForKey(.desktopWindow) + 1` (above system wallpaper / `WallpaperAgent`, strictly below Finder desktop icons).
+  - **Automatic & manual multi-display**: `Automatic` mirrors live ASCII across all connected displays (including hot-plugged monitors); `Manual` lets users select exact screens by stable hardware UUID (`CGDisplayCreateUUIDFromDisplayID`), tearing down windows on unselected screens to reveal the native macOS wallpaper at 0% GPU cost.
+  - **Per-display desktop windows**: One borderless `NSWindow` per active `NSScreen` at `CGWindowLevelForKey(.desktopWindow) + 1` (above system wallpaper / `WallpaperAgent`, strictly below Finder desktop icons).
   - **Click-through & Space pinning**: `ignoresMouseEvents = true` and `collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]`.
   - **Dynamic display topology**: Handles hot-plug, unplug, resolution changes, and Retina scale updates via `NSApplication.didChangeScreenParametersNotification`.
-  - **Non-blocking on-demand rendering**: `MTKView` stays paused (`isPaused = true`) with `maxInFlightFrames = 2` GPU coalescing so rapid slider drags never stall the UI.
+  - **Non-blocking on-demand rendering**: Layer-hosted `DesktopMetalView` (`CAMetalLayer.nextDrawable()`, triple-buffered) with `maxInFlightFrames = 2` GPU coalescing so rapid slider drags update smoothly with zero stalls.
 
 - **Battery & Performance Governor (`PlaybackGovernor`)**
   - **Frame-rate capping**: Default `24–30 FPS` playback ceiling for animated media; zero timers for static photos.

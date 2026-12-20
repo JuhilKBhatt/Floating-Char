@@ -56,6 +56,17 @@ public final class WallpaperCoordinator: ObservableObject {
         }
     }
 
+    @Published public var displaySelection: DisplaySelectionConfig {
+        didSet {
+            guard displaySelection != oldValue else { return }
+            settingsStore.saveDisplaySelection(displaySelection)
+            windowController?.updateDisplaySelection(displaySelection)
+            syncPlaybackState()
+            redrawCurrentFrameNow(allDisplays: true)
+        }
+    }
+
+    @Published public private(set) var connectedDisplays: [DisplayDescriptor] = []
     @Published public private(set) var currentMediaURL: URL?
     @Published public private(set) var currentMediaKind: MediaKind?
     @Published public private(set) var mediaDetailText: String = ""
@@ -93,15 +104,20 @@ public final class WallpaperCoordinator: ObservableObject {
     ) {
         self.settingsStore = settingsStore
         let loadedConfig = settingsStore.loadConfig()
+        let loadedSelection = settingsStore.loadDisplaySelection()
         self.config = loadedConfig
+        self.displaySelection = loadedSelection
         self.systemMonitor = SystemMonitor()
 
         let createdRenderer = try? ASCIIRenderer()
         self.renderer = createdRenderer
         if attachDesktopWindows, let createdRenderer {
-            self.windowController = DesktopWindowController(renderer: createdRenderer)
+            let controller = DesktopWindowController(renderer: createdRenderer, selectionConfig: loadedSelection)
+            self.windowController = controller
+            self.connectedDisplays = controller.connectedDisplays
         } else {
             self.windowController = nil
+            self.connectedDisplays = []
         }
 
         self.governor = PlaybackGovernor(inputs: GovernorInputs(
@@ -121,11 +137,12 @@ public final class WallpaperCoordinator: ObservableObject {
             if createdRenderer == nil {
                 lastErrorMessage = RendererError.metalDeviceUnavailable.localizedDescription
             }
-            windowController?.onScreensChanged = { [weak self] ids in
+            windowController?.onDisplaysChanged = { [weak self] displays, activeIDs in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    self.governor.inputs.connectedDisplayIDs = ids
-                    self.systemMonitor.updateTrackedDisplays(ids)
+                    self.connectedDisplays = displays
+                    self.governor.inputs.connectedDisplayIDs = activeIDs
+                    self.systemMonitor.updateTrackedDisplays(activeIDs)
                     self.syncPlaybackState()
                     self.redrawCurrentFrameNow(allDisplays: true)
                 }
@@ -198,6 +215,41 @@ public final class WallpaperCoordinator: ObservableObject {
         saveWorkItem?.cancel()
         saveWorkItem = nil
         config = settingsStore.resetConfig()
+    }
+
+    public func setDisplaySelectionMode(_ mode: DisplaySelectionMode) {
+        var next = displaySelection
+        next.setMode(mode, connected: connectedDisplays)
+        displaySelection = next
+    }
+
+    public func toggleDisplay(_ uuid: String) {
+        var next = displaySelection
+        next.toggleDisplay(uuid, connected: connectedDisplays)
+        displaySelection = next
+    }
+
+    public func selectAllDisplays() {
+        var next = displaySelection
+        next.selectAll(connected: connectedDisplays)
+        displaySelection = next
+    }
+
+    public func selectMainDisplayOnly() {
+        var next = displaySelection
+        next.selectOnlyMain(connected: connectedDisplays)
+        displaySelection = next
+    }
+
+    /// Number of connected displays currently active under `displaySelection`.
+    public var activeDisplayCount: Int {
+        displaySelection.enabledDisplays(from: connectedDisplays).count
+    }
+
+    /// Seed connected display descriptors in unit tests where `attachDesktopWindows == false`.
+    internal func setTestConnectedDisplays(_ displays: [DisplayDescriptor]) {
+        connectedDisplays = displays
+        governor.inputs.connectedDisplayIDs = Set(displaySelection.enabledDisplays(from: displays).map(\.displayID))
     }
 
     public func applyPreset(_ preset: StylePreset) {

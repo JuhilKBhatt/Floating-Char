@@ -169,8 +169,12 @@ public struct MenuBarView: View {
         if kind == .photo {
             return "Static photo · 0% idle\(displaySuffix)"
         }
+        if coordinator.isEncodingRAM {
+            return String(format: "Caching RAM · %.0f%%", coordinator.ramEncodeProgress * 100) + displaySuffix
+        }
         if coordinator.decision.shouldAnimate {
-            return "\(kind.rawValue.uppercased()) · ≤\(Int(coordinator.decision.effectiveFPS)) Hz\(displaySuffix)"
+            let ramTag = coordinator.isReplayingFromRAM ? " · RAM" : ""
+            return "\(kind.rawValue.uppercased())\(ramTag) · ≤\(Int(coordinator.decision.effectiveFPS)) Hz\(displaySuffix)"
         }
         let reason = coordinator.decision.pauseReasons.first?.displayLabel ?? "Paused"
         return "\(reason)\(displaySuffix)"
@@ -262,6 +266,22 @@ public struct MenuBarView: View {
                     .font(.system(size: 10.5))
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if coordinator.isEncodingRAM {
+                HStack(spacing: 6) {
+                    ProgressView(value: coordinator.ramEncodeProgress)
+                        .controlSize(.mini)
+                    Text(String(format: "Caching RAM · %.0f%%", coordinator.ramEncodeProgress * 100))
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                }
+            } else if coordinator.isReplayingFromRAM {
+                Label(
+                    String(format: "RAM Replay · %.0f MB (Decoder Off)", coordinator.ramBankMemoryMB),
+                    systemImage: "memorychip.fill"
+                )
+                .font(.system(size: 10).monospacedDigit())
+                .foregroundStyle(.green)
             }
         }
     }

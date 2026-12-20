@@ -60,6 +60,30 @@ struct SettingsAndDiagnosticsView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
 
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text("RAM Replay Cache")
+                            .font(.system(size: 12))
+                        Spacer()
+                        Text(ramCacheBadgeText)
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Picker("RAM Replay Cache", selection: ramCacheBudgetBinding) {
+                        ForEach(RAMFrameBankPlanner.supportedBudgetsMB, id: \.self) { mb in
+                            Text(Self.budgetLabel(mb)).tag(mb)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.mini)
+
+                    Text("Pre-encodes videos & GIFs into GPU memory at load so decoders shut down completely during replay.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+
                 if coordinator.currentMediaKind?.isAnimated == true {
                     HStack(spacing: 8) {
                         Button {
@@ -200,12 +224,47 @@ struct SettingsAndDiagnosticsView: View {
         .frame(maxWidth: .infinity)
     }
 
+    private var ramCacheBudgetBinding: Binding<Int> {
+        Binding(
+            get: { coordinator.config.ramCacheBudgetMB },
+            set: { newValue in
+                coordinator.config.ramCacheBudgetMB = newValue
+                coordinator.flushPendingPersistence()
+            }
+        )
+    }
+
+    private static func budgetLabel(_ mb: Int) -> String {
+        switch mb {
+        case 0: "Off"
+        case 1024: "1 GB"
+        default: "\(mb)"
+        }
+    }
+
+    private var ramCacheBadgeText: String {
+        if coordinator.isEncodingRAM {
+            return String(format: "Caching %.0f%%", coordinator.ramEncodeProgress * 100)
+        }
+        if coordinator.isReplayingFromRAM {
+            return String(format: "Active · %.0f MB", coordinator.ramBankMemoryMB)
+        }
+        if coordinator.config.ramCacheBudgetMB == 0 {
+            return "Stream"
+        }
+        return "\(coordinator.config.ramCacheBudgetMB) MB cap"
+    }
+
     private var governorSummary: String {
         if coordinator.currentMediaKind == .photo {
             return "Static (0% idle)"
         }
+        if coordinator.isEncodingRAM {
+            return String(format: "Caching RAM · %.0f%%", coordinator.ramEncodeProgress * 100)
+        }
         if coordinator.decision.shouldAnimate {
-            return "Active · ≤\(Int(coordinator.decision.effectiveFPS)) Hz"
+            let suffix = coordinator.isReplayingFromRAM ? " · RAM" : ""
+            return "Active · ≤\(Int(coordinator.decision.effectiveFPS)) Hz\(suffix)"
         }
         return coordinator.decision.pauseReasons.first?.displayLabel ?? "Paused"
     }

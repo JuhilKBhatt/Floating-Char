@@ -15,6 +15,24 @@ private struct SendableDevice: @unchecked Sendable {
     let device: MTLDevice
 }
 
+private final class AtomicFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    func setTrue() {
+        lock.lock()
+        value = true
+        lock.unlock()
+    }
+
+    func get() -> Bool {
+        lock.lock()
+        let current = value
+        lock.unlock()
+        return current
+    }
+}
+
 @MainActor
 private final class DisplayLinkProxy: NSObject {
     var onTick: (() -> Void)?
@@ -24,13 +42,21 @@ private final class DisplayLinkProxy: NSObject {
     }
 }
 
-/// Encapsulates media decoding state for either the shared primary wallpaper or one display override.
+/// Encapsulates media decoding / RAM replay state for either the shared primary wallpaper or one display override.
 @MainActor
 private final class MediaSession {
     var url: URL?
     var kind: MediaKind?
     var detailText: String = ""
     var staticTexture: MTLTexture?
+    var ramBank: RAMFrameBank?
+    var ramFrameIndex: Int = 0
+    var nextFrameDeadline: TimeInterval = 0
+    var isEncodingToRAM: Bool = false
+    var ramEncodeProgress: Double = 0
+    var encodeTask: Task<Void, Never>?
+    var cancelEncodeFlag: AtomicFlag?
+
     var gifActor: GIFDecodeActor?
     var currentGIFTexture: MTLTexture?
     var nextGIFFrameDeadline: TimeInterval = 0
@@ -39,7 +65,22 @@ private final class MediaSession {
     var scopedURL: URL?
 
     var currentTexture: MTLTexture? {
-        staticTexture ?? currentGIFTexture ?? videoProvider?.currentTexture
+        if let staticTexture { return staticTexture }
+        if let ramBank { return ramBank.texture(at: ramFrameIndex) }
+        return currentGIFTexture ?? videoProvider?.currentTexture
+    }
+
+    var sourceMaxFPS: Double {
+        if let ramBank {
+            return ramBank.nativeFPS
+        }
+        if let videoProvider {
+            return Double(max(1, videoProvider.nominalFrameRate))
+        }
+        if gifActor != nil {
+            return 30.0
+        }
+        return 1.0
     }
 
     func pause() {
@@ -51,7 +92,10 @@ private final class MediaSession {
     }
 
     func replay() {
-        if let videoProvider {
+        if let ramBank {
+            ramFrameIndex = 0
+            nextFrameDeadline = ProcessInfo.processInfo.systemUptime + ramBank.duration(at: 0)
+        } else if let videoProvider {
             videoProvider.replayFromStart()
         } else if let gifActor {
             nextGIFFrameDeadline = 0
@@ -59,14 +103,31 @@ private final class MediaSession {
         }
     }
 
-    func release() {
+    func cancelBackgroundEncode() {
+        cancelEncodeFlag?.setTrue()
+        cancelEncodeFlag = nil
+        encodeTask?.cancel()
+        encodeTask = nil
+        isEncodingToRAM = false
+        ramEncodeProgress = 0
+    }
+
+    func stopLiveDecoders() {
         videoProvider?.stop()
         videoProvider = nil
         gifActor = nil
         isDecodingGIFFrame = false
         currentGIFTexture = nil
-        staticTexture = nil
         nextGIFFrameDeadline = 0
+    }
+
+    func release() {
+        cancelBackgroundEncode()
+        stopLiveDecoders()
+        ramBank = nil
+        ramFrameIndex = 0
+        nextFrameDeadline = 0
+        staticTexture = nil
         url = nil
         kind = nil
         detailText = ""
@@ -128,6 +189,7 @@ public final class WallpaperCoordinator: ObservableObject {
             guard displaySelection != oldValue else { return }
             settingsStore.saveDisplaySelection(displaySelection)
             windowController?.updateDisplaySelection(displaySelection)
+            refreshRAMStatus()
             updateGovernorMediaKind()
             syncPlaybackState()
             redrawCurrentFrameNow(allDisplays: true)
@@ -143,6 +205,10 @@ public final class WallpaperCoordinator: ObservableObject {
     @Published public private(set) var decision: PlaybackDecision
     @Published public private(set) var lastErrorMessage: String?
     @Published public private(set) var perDisplayMediaVersion: Int = 0
+    @Published public private(set) var isEncodingRAM: Bool = false
+    @Published public private(set) var ramEncodeProgress: Double = 0
+    @Published public private(set) var isReplayingFromRAM: Bool = false
+    @Published public private(set) var ramBankMemoryMB: Double = 0
 
     public let performanceMonitor = PerformanceMonitor()
 
@@ -559,6 +625,7 @@ public final class WallpaperCoordinator: ObservableObject {
         mediaDetailText = ""
         lastErrorMessage = nil
         settingsStore.saveMediaURL(nil)
+        refreshRAMStatus()
         updateGovernorMediaKind()
         syncPlaybackState()
     }
@@ -571,6 +638,7 @@ public final class WallpaperCoordinator: ObservableObject {
         }
         settingsStore.savePerDisplayMediaURL(nil, forDisplayUUID: uuid)
         perDisplayMediaVersion &+= 1
+        refreshRAMStatus()
         updateGovernorMediaKind()
         syncPlaybackState()
         redrawCurrentFrameNow(allDisplays: true)
@@ -589,7 +657,7 @@ public final class WallpaperCoordinator: ObservableObject {
         _ session: MediaSession,
         url: URL,
         device: MTLDevice,
-        isStillValid: @escaping () -> Bool
+        isStillValid: @escaping @MainActor @Sendable () -> Bool
     ) async throws {
         let preferDeep = config.colorDepth.usesDeepColorPipeline
         let sendableDevice = SendableDevice(device: device)
@@ -633,6 +701,13 @@ public final class WallpaperCoordinator: ObservableObject {
             session.url = url
             session.detailText = "\(Int(actor.frameSize.width))×\(Int(actor.frameSize.height)) · GIF (\(actor.frameCount)f)"
 
+            let budgetMB = config.ramCacheBudgetMB
+            if budgetMB > 0 {
+                startRAMPreEncodeGIF(session: session, url: url, device: device, budgetMB: budgetMB, isStillValid: isStillValid)
+            } else {
+                refreshRAMStatus()
+            }
+
         case .video:
             let provider = try await VideoFrameProvider(url: url, device: device, preferDeepColor: preferDeep)
             guard isStillValid() else {
@@ -650,6 +725,190 @@ public final class WallpaperCoordinator: ObservableObject {
                 session.detailText = "\(initial.width)×\(initial.height) · \(durationText)\(Int(provider.nominalFrameRate.rounded())) FPS · \(depthText)"
             } else {
                 session.detailText = "\(durationText)\(Int(provider.nominalFrameRate.rounded())) FPS · \(depthText)"
+            }
+
+            let budgetMB = config.ramCacheBudgetMB
+            if budgetMB > 0 {
+                startRAMPreEncodeVideo(
+                    session: session,
+                    url: url,
+                    device: device,
+                    maxPlaybackFPS: config.maxFPS,
+                    budgetMB: budgetMB,
+                    durationSeconds: provider.durationSeconds,
+                    isStillValid: isStillValid
+                )
+            } else {
+                refreshRAMStatus()
+            }
+        }
+    }
+
+    private func startRAMPreEncodeGIF(
+        session: MediaSession,
+        url: URL,
+        device: MTLDevice,
+        budgetMB: Int,
+        isStillValid: @escaping @MainActor @Sendable () -> Bool
+    ) {
+        let sendableDevice = SendableDevice(device: device)
+        let cancelFlag = AtomicFlag()
+        session.cancelEncodeFlag = cancelFlag
+        session.isEncodingToRAM = true
+        session.ramEncodeProgress = 0
+        refreshRAMStatus()
+
+        let progressHandler: @Sendable (Double) -> Void = { [weak self, weak session] progress in
+            guard !cancelFlag.get() else { return }
+            Task { @MainActor [weak self, weak session] in
+                guard let self, let session, !cancelFlag.get(), isStillValid() else { return }
+                session.ramEncodeProgress = progress
+                self.refreshRAMStatus()
+            }
+        }
+
+        session.encodeTask = Task.detached(priority: .utility) { [weak self, weak session] in
+            let bank = try? await MediaPreEncoder.encodeGIF(
+                url: url,
+                device: sendableDevice.device,
+                budgetMB: budgetMB,
+                onProgress: progressHandler,
+                isCancelled: { cancelFlag.get() }
+            )
+
+            await MainActor.run { [weak self, weak session] in
+                guard let self, let session else { return }
+                if cancelFlag.get() || !isStillValid() {
+                    return
+                }
+                session.isEncodingToRAM = false
+                session.ramEncodeProgress = bank != nil ? 1.0 : 0
+                session.encodeTask = nil
+                session.cancelEncodeFlag = nil
+
+                if let bank {
+                    session.ramBank = bank
+                    session.ramFrameIndex = 0
+                    session.nextFrameDeadline = ProcessInfo.processInfo.systemUptime + bank.duration(at: 0)
+                    session.stopLiveDecoders()
+                    session.detailText = String(
+                        format: "%dx%d · GIF (%df) · RAM %.0f MB",
+                        Int(bank.frameSize.width),
+                        Int(bank.frameSize.height),
+                        bank.frameCount,
+                        bank.memoryMB
+                    )
+                    if session === self.primarySession {
+                        self.mediaDetailText = session.detailText
+                    } else {
+                        self.perDisplayMediaVersion &+= 1
+                    }
+                    self.syncPlaybackState()
+                    self.redrawCurrentFrameNow(allDisplays: true)
+                }
+                self.refreshRAMStatus()
+            }
+        }
+    }
+
+    private func startRAMPreEncodeVideo(
+        session: MediaSession,
+        url: URL,
+        device: MTLDevice,
+        maxPlaybackFPS: Double,
+        budgetMB: Int,
+        durationSeconds: Double,
+        isStillValid: @escaping @MainActor @Sendable () -> Bool
+    ) {
+        let sendableDevice = SendableDevice(device: device)
+        let cancelFlag = AtomicFlag()
+        session.cancelEncodeFlag = cancelFlag
+        session.isEncodingToRAM = true
+        session.ramEncodeProgress = 0
+        refreshRAMStatus()
+
+        let progressHandler: @Sendable (Double) -> Void = { [weak self, weak session] progress in
+            guard !cancelFlag.get() else { return }
+            Task { @MainActor [weak self, weak session] in
+                guard let self, let session, !cancelFlag.get(), isStillValid() else { return }
+                session.ramEncodeProgress = progress
+                self.refreshRAMStatus()
+            }
+        }
+
+        session.encodeTask = Task.detached(priority: .utility) { [weak self, weak session] in
+            let bank = try? await MediaPreEncoder.encodeVideo(
+                url: url,
+                device: sendableDevice.device,
+                maxPlaybackFPS: maxPlaybackFPS,
+                budgetMB: budgetMB,
+                onProgress: progressHandler,
+                isCancelled: { cancelFlag.get() }
+            )
+
+            await MainActor.run { [weak self, weak session] in
+                guard let self, let session else { return }
+                if cancelFlag.get() || !isStillValid() {
+                    return
+                }
+                session.isEncodingToRAM = false
+                session.ramEncodeProgress = bank != nil ? 1.0 : 0
+                session.encodeTask = nil
+                session.cancelEncodeFlag = nil
+
+                if let bank {
+                    session.ramBank = bank
+                    session.ramFrameIndex = 0
+                    session.nextFrameDeadline = ProcessInfo.processInfo.systemUptime + bank.duration(at: 0)
+                    // Completely shut down AVPlayer & VTDecoderXPCService once baked in GPU RAM.
+                    session.stopLiveDecoders()
+                    let durationText = durationSeconds > 0 ? String(format: "%.0fs · ", durationSeconds) : ""
+                    session.detailText = String(
+                        format: "%dx%d · %@%.0f FPS · RAM %.0f MB",
+                        Int(bank.frameSize.width),
+                        Int(bank.frameSize.height),
+                        durationText,
+                        bank.nativeFPS,
+                        bank.memoryMB
+                    )
+                    if session === self.primarySession {
+                        self.mediaDetailText = session.detailText
+                    } else {
+                        self.perDisplayMediaVersion &+= 1
+                    }
+                    self.syncPlaybackState()
+                    self.redrawCurrentFrameNow(allDisplays: true)
+                }
+                self.refreshRAMStatus()
+            }
+        }
+    }
+
+    private func refreshRAMStatus() {
+        var activeSessions: [MediaSession] = [primarySession]
+        if displaySelection.wallpaperMode == .separate {
+            activeSessions.append(contentsOf: perDisplaySessions.values)
+        }
+        let encoding = activeSessions.filter(\.isEncodingToRAM)
+        isEncodingRAM = !encoding.isEmpty
+        if let first = encoding.first {
+            ramEncodeProgress = first.ramEncodeProgress
+        } else {
+            ramEncodeProgress = 0
+        }
+        let baked = activeSessions.compactMap(\.ramBank)
+        isReplayingFromRAM = !baked.isEmpty
+        ramBankMemoryMB = baked.reduce(0.0) { $0 + $1.memoryMB }
+    }
+
+    /// Awaits completion of any in-flight background RAM pre-encode tasks (used by unit tests).
+    internal func waitForRAMEncodesForTesting() async {
+        while let task = primarySession.encodeTask {
+            await task.value
+        }
+        for session in perDisplaySessions.values {
+            while let task = session.encodeTask {
+                await task.value
             }
         }
     }
@@ -686,6 +945,9 @@ public final class WallpaperCoordinator: ObservableObject {
         let newDecision = governor.decision
         decision = newDecision
 
+        let shouldPollOcclusion = newDecision.shouldAnimate || newDecision.pauseReasons.contains(.allDisplaysOccluded)
+        systemMonitor.setOcclusionPollingActive(shouldPollOcclusion)
+
         guard newDecision.shouldAnimate, newDecision.effectiveFPS > 0 else {
             stopDriver()
             primarySession.pause()
@@ -694,13 +956,22 @@ public final class WallpaperCoordinator: ObservableObject {
         }
 
         primarySession.playIfVideo()
+        var activeSessions: [MediaSession] = [primarySession]
         if displaySelection.wallpaperMode == .separate {
-            for session in perDisplaySessions.values { session.playIfVideo() }
+            for session in perDisplaySessions.values {
+                session.playIfVideo()
+                activeSessions.append(session)
+            }
         } else {
             for session in perDisplaySessions.values { session.pause() }
         }
 
-        let targetFPS = newDecision.effectiveFPS
+        // Pace driver strictly to source native FPS so RAM replay / 30fps video never wakes unnecessarily.
+        let maxSourceFPS = activeSessions
+            .filter { $0.kind?.isAnimated == true }
+            .map(\.sourceMaxFPS)
+            .max() ?? newDecision.effectiveFPS
+        let targetFPS = min(newDecision.effectiveFPS, max(1.0, maxSourceFPS))
         if !hasActivePlaybackTimer || abs(activeDriverFPS - targetFPS) > 0.5 {
             startDriver(fps: targetFPS)
         }
@@ -767,6 +1038,15 @@ public final class WallpaperCoordinator: ObservableObject {
         }
 
         for session in sessionsToTick {
+            if let bank = session.ramBank {
+                if now >= session.nextFrameDeadline {
+                    session.ramFrameIndex = (session.ramFrameIndex + 1) % bank.frameCount
+                    session.nextFrameDeadline = now + bank.duration(at: session.ramFrameIndex)
+                    anyUpdated = true
+                }
+                continue
+            }
+
             switch session.kind {
             case .photo, .none:
                 break
@@ -775,7 +1055,7 @@ public final class WallpaperCoordinator: ObservableObject {
                 session.isDecodingGIFFrame = true
                 Task { [weak self, weak session] in
                     let frame = try? await actor.nextFrame()
-                    guard let self, let session else { return }
+                    guard let self, let session, session.ramBank == nil else { return }
                     session.isDecodingGIFFrame = false
                     guard let frame, self.decision.shouldAnimate else { return }
                     session.currentGIFTexture = frame.texture

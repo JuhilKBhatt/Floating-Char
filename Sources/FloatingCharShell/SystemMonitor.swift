@@ -118,10 +118,27 @@ public final class SystemMonitor {
 
         state.isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         pollOcclusion()
+        setOcclusionPollingActive(true)
+    }
 
-        occlusionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+    /// Enables or suspends background occlusion polling so idle static/paused states wake 0 times/sec.
+    public func setOcclusionPollingActive(_ active: Bool) {
+        if !active {
+            occlusionTimer?.invalidate()
+            occlusionTimer = nil
+            return
+        }
+        guard occlusionTimer == nil else { return }
+        let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.pollOcclusion() }
         }
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        occlusionTimer = timer
+    }
+
+    public var isOcclusionPollingActive: Bool {
+        occlusionTimer != nil
     }
 
     public func updateTrackedDisplays(_ ids: Set<CGDirectDisplayID>) {

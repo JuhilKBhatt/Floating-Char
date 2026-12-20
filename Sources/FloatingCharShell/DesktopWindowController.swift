@@ -84,8 +84,84 @@ final class DesktopMetalView: NSView {
     }
 }
 
+/// Lock-protected frame telemetry shared between Metal's completion thread and `@MainActor`,
+/// eliminating per-frame `Task { @MainActor }` allocations on the playback hot path.
+private final class TelemetryBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var inFlightCount = 0
+    private var lastGPUMilliseconds: Double = 0
+    private var presentTimestamps: [CFTimeInterval] = []
+    private var lastPresentTime: CFTimeInterval = 0
+    private var hasPendingDraw = false
+
+    func canSubmit(maxInFlight: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return inFlightCount < maxInFlight
+    }
+
+    func markPendingDraw(_ pending: Bool) {
+        lock.lock()
+        hasPendingDraw = pending
+        lock.unlock()
+    }
+
+    func recordSubmit(now: CFTimeInterval) {
+        lock.lock()
+        inFlightCount += 1
+        lastPresentTime = now
+        presentTimestamps.append(now)
+        if presentTimestamps.count > 240 {
+            let cutoff = now - 1.5
+            presentTimestamps.removeAll { $0 < cutoff }
+        }
+        lock.unlock()
+    }
+
+    func recordSubmitFailure() {
+        lock.lock()
+        inFlightCount = max(0, inFlightCount - 1)
+        lock.unlock()
+    }
+
+    /// Returns `true` only when a coalesced pending draw should wake `@MainActor`.
+    func recordCompleted(gpuMS: Double) -> Bool {
+        lock.lock()
+        inFlightCount = max(0, inFlightCount - 1)
+        if gpuMS > 0 {
+            lastGPUMilliseconds = lastGPUMilliseconds == 0
+                ? gpuMS
+                : (lastGPUMilliseconds * 0.75 + gpuMS * 0.25)
+        }
+        let shouldWake = hasPendingDraw && inFlightCount < DesktopWindowController.maxInFlightFrames
+        lock.unlock()
+        return shouldWake
+    }
+
+    func snapshot(now: CFTimeInterval) -> (gpuMS: Double, fps: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        let gpuMS = lastGPUMilliseconds
+        guard lastPresentTime > 0, now - lastPresentTime < 1.25 else {
+            return (gpuMS, 0)
+        }
+        let cutoff = now - 1.0
+        var count = 0
+        for ts in presentTimestamps where ts >= cutoff {
+            count += 1
+        }
+        return (gpuMS, Double(count))
+    }
+
+    func resetPending() {
+        lock.lock()
+        hasPendingDraw = false
+        lock.unlock()
+    }
+}
+
 /// Manages one borderless, click-through desktop `NSWindow` and layer-hosted `DesktopMetalView`
-/// per enabled `NSScreen` with non-blocking in-flight frame coalescing and GPU telemetry.
+/// per enabled `NSScreen` with non-blocking in-flight frame coalescing and zero-alloc GPU telemetry.
 @MainActor
 public final class DesktopWindowController: NSObject {
     private final class ScreenEntry {
@@ -94,6 +170,7 @@ public final class DesktopWindowController: NSObject {
         let window: NSWindow
         let metalView: DesktopMetalView
         var currentColorDepth: ColorDepth
+        let passDescriptor: MTLRenderPassDescriptor
 
         init(descriptor: DisplayDescriptor, spec: ScreenWindowSpec, window: NSWindow, metalView: DesktopMetalView, colorDepth: ColorDepth) {
             self.descriptor = descriptor
@@ -101,6 +178,10 @@ public final class DesktopWindowController: NSObject {
             self.window = window
             self.metalView = metalView
             self.currentColorDepth = colorDepth
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].loadAction = .dontCare
+            pass.colorAttachments[0].storeAction = .store
+            self.passDescriptor = pass
         }
     }
 
@@ -109,24 +190,18 @@ public final class DesktopWindowController: NSObject {
     private var entries: [CGDirectDisplayID: ScreenEntry] = [:]
     private nonisolated(unsafe) var screenObserver: NSObjectProtocol?
 
-    private static let maxInFlightFrames = 3
-    private var inFlightCount = 0
+    fileprivate nonisolated static let maxInFlightFrames = 3
+    private let telemetry = TelemetryBox()
     private var pendingPayloads: [CGDirectDisplayID: DisplayDrawPayload] = [:]
     private var pendingConfig: ASCIIVisualConfig?
 
-    // Real-time GPU & FPS telemetry.
-    public private(set) var lastGPUMilliseconds: Double = 0
-    private var presentTimestamps: [CFTimeInterval] = []
-    private var lastPresentTime: CFTimeInterval = 0
+    // Real-time GPU & FPS telemetry (lock-backed, zero MainActor hops on hot path).
+    public var lastGPUMilliseconds: Double {
+        telemetry.snapshot(now: CACurrentMediaTime()).gpuMS
+    }
 
     public var measuredFPS: Double {
-        let now = CACurrentMediaTime()
-        guard lastPresentTime > 0, now - lastPresentTime < 1.25 else {
-            return 0
-        }
-        let cutoff = now - 1.0
-        let count = presentTimestamps.count(where: { $0 >= cutoff })
-        return Double(count)
+        telemetry.snapshot(now: CACurrentMediaTime()).fps
     }
 
     /// Retains the most recently presented drawable texture per display (used by tests when `framebufferOnly == false`).
@@ -279,11 +354,12 @@ public final class DesktopWindowController: NSObject {
         }
         guard !resolved.isEmpty else { return }
 
-        if !waitUntilCompleted && inFlightCount >= Self.maxInFlightFrames {
+        if !waitUntilCompleted && !telemetry.canSubmit(maxInFlight: Self.maxInFlightFrames) {
             for (id, payload) in resolved {
                 pendingPayloads[id] = payload
             }
             pendingConfig = config
+            telemetry.markPendingDraw(true)
             return
         }
 
@@ -296,8 +372,8 @@ public final class DesktopWindowController: NSObject {
         waitUntilCompleted: Bool
     ) {
         let targetFormat = ASCIIRenderer.pixelFormat(for: config.colorDepth)
-        var submittedAny = false
         let now = CACurrentMediaTime()
+        let box = telemetry
 
         for (displayID, payload) in payloads {
             guard let entry = entries[displayID] else { continue }
@@ -309,20 +385,13 @@ public final class DesktopWindowController: NSObject {
                 continue
             }
 
-            let passDescriptor = MTLRenderPassDescriptor()
+            let passDescriptor = entry.passDescriptor
             passDescriptor.colorAttachments[0].texture = drawable.texture
-            passDescriptor.colorAttachments[0].loadAction = .clear
-            passDescriptor.colorAttachments[0].storeAction = .store
-            passDescriptor.colorAttachments[0].clearColor = MTLClearColor(
-                red: config.backgroundColor.red,
-                green: config.backgroundColor.green,
-                blue: config.backgroundColor.blue,
-                alpha: 1
-            )
 
-            inFlightCount += 1
-            submittedAny = true
-            lastPresentedTextures[displayID] = drawable.texture
+            box.recordSubmit(now: now)
+            if !framebufferOnly {
+                lastPresentedTextures[displayID] = drawable.texture
+            }
             do {
                 try renderer.render(
                     sourceTexture: payload.sourceTexture,
@@ -336,39 +405,31 @@ public final class DesktopWindowController: NSObject {
                     config: config,
                     waitUntilCompleted: waitUntilCompleted,
                     completion: { [weak self] gpuMS in
-                        Task { @MainActor [weak self] in
-                            self?.handleFrameCompleted(gpuMS: gpuMS)
+                        if box.recordCompleted(gpuMS: gpuMS) {
+                            Task { @MainActor [weak self] in
+                                self?.flushPendingDrawIfNeeded()
+                            }
                         }
                     }
                 )
             } catch {
-                inFlightCount = max(0, inFlightCount - 1)
+                box.recordSubmitFailure()
             }
-        }
-
-        if submittedAny {
-            lastPresentTime = now
-            presentTimestamps.append(now)
-            let cutoff = now - 1.5
-            if presentTimestamps.count > 240 {
-                presentTimestamps.removeAll { $0 < cutoff }
-            }
+            passDescriptor.colorAttachments[0].texture = nil
         }
     }
 
-    private func handleFrameCompleted(gpuMS: Double) {
-        inFlightCount = max(0, inFlightCount - 1)
-        if gpuMS > 0 {
-            lastGPUMilliseconds = lastGPUMilliseconds == 0
-                ? gpuMS
-                : (lastGPUMilliseconds * 0.75 + gpuMS * 0.25)
+    private func flushPendingDrawIfNeeded() {
+        guard telemetry.canSubmit(maxInFlight: Self.maxInFlightFrames),
+              let nextConfig = pendingConfig,
+              !pendingPayloads.isEmpty else {
+            return
         }
-        if inFlightCount < Self.maxInFlightFrames, let nextConfig = pendingConfig, !pendingPayloads.isEmpty {
-            let nextPayloads = pendingPayloads
-            pendingPayloads.removeAll()
-            pendingConfig = nil
-            submit(payloads: nextPayloads, config: nextConfig, waitUntilCompleted: false)
-        }
+        let nextPayloads = pendingPayloads
+        pendingPayloads.removeAll()
+        pendingConfig = nil
+        telemetry.markPendingDraw(false)
+        submit(payloads: nextPayloads, config: nextConfig, waitUntilCompleted: false)
     }
 
     public func closeAll() {
@@ -378,8 +439,10 @@ public final class DesktopWindowController: NSObject {
         }
         pendingPayloads.removeAll()
         pendingConfig = nil
+        telemetry.resetPending()
         lastPresentedTextures.removeAll()
         for entry in entries.values {
+            entry.passDescriptor.colorAttachments[0].texture = nil
             entry.window.orderOut(nil)
             entry.window.close()
         }

@@ -444,4 +444,56 @@ struct FloatingCharShellTests {
         let appIcon = BrandLogo.appIconImage(size: 128)
         #expect(appIcon.size.width == 128 && appIcon.size.height == 128)
     }
+
+    @Test("WallpaperCoordinator pre-encodes animated GIF into RAM bank and SystemMonitor suspends idle polling")
+    @MainActor
+    func ramPreEncodeAndIdleOcclusionPolling() async throws {
+        let suiteName = "FloatingCharRAMCoord-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempGIF = FileManager.default.temporaryDirectory.appendingPathComponent("fc-ram-\(UUID().uuidString).gif")
+        defer { try? FileManager.default.removeItem(at: tempGIF) }
+
+        let space = CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        var redBytes = [UInt8](repeating: 255, count: 16 * 16 * 4)
+        var blueBytes = [UInt8](repeating: 255, count: 16 * 16 * 4)
+        for i in stride(from: 0, to: redBytes.count, by: 4) {
+            redBytes[i] = 255; redBytes[i + 1] = 20; redBytes[i + 2] = 20; redBytes[i + 3] = 255
+            blueBytes[i] = 20; blueBytes[i + 1] = 20; blueBytes[i + 2] = 255; blueBytes[i + 3] = 255
+        }
+        let f1 = try #require(CGContext(data: &redBytes, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64, space: space, bitmapInfo: info)?.makeImage())
+        let f2 = try #require(CGContext(data: &blueBytes, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64, space: space, bitmapInfo: info)?.makeImage())
+
+        let dest = try #require(CGImageDestinationCreateWithURL(tempGIF as CFURL, UTType.gif.identifier as CFString, 2, nil))
+        CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
+        let frameProps: [CFString: Any] = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFUnclampedDelayTime: 0.1]]
+        CGImageDestinationAddImage(dest, f1, frameProps as CFDictionary)
+        CGImageDestinationAddImage(dest, f2, frameProps as CFDictionary)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let store = AppSettingsStore(defaults: defaults)
+        let coordinator = WallpaperCoordinator(settingsStore: store, attachDesktopWindows: false)
+        await coordinator.loadMedia(from: tempGIF, persistSelection: false)
+        await coordinator.waitForRAMEncodesForTesting()
+        // Allow MainActor hop that applies the finished bank.
+        try await Task.sleep(nanoseconds: 30_000_000)
+
+        #expect(coordinator.isEncodingRAM == false)
+        #expect(coordinator.isReplayingFromRAM == true)
+        #expect(coordinator.ramBankMemoryMB > 0)
+
+        coordinator.clearMedia()
+        #expect(coordinator.isReplayingFromRAM == false)
+        #expect(coordinator.ramBankMemoryMB == 0)
+        coordinator.shutdown()
+
+        let monitor = SystemMonitor()
+        monitor.setOcclusionPollingActive(true)
+        #expect(monitor.isOcclusionPollingActive == true)
+        monitor.setOcclusionPollingActive(false)
+        #expect(monitor.isOcclusionPollingActive == false)
+        monitor.stop()
+    }
 }

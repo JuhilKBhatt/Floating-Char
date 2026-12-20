@@ -9,14 +9,16 @@ import UniformTypeIdentifiers
 
 @Suite("FloatingCharShell Tests")
 struct FloatingCharShellTests {
-    @Test("ScreenWindowSpec applies desktop window level, click-through, and Space pinning")
+    @Test("ScreenWindowSpec sits above desktop wallpaper and below Finder desktop icons")
     func desktopWindowSpecDefaults() {
         let spec = ScreenWindowSpec(
             displayID: 1,
             frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
             backingScaleFactor: 2.0
         )
-        #expect(spec.windowLevel == Int(CGWindowLevelForKey(.desktopWindow)))
+        #expect(spec.windowLevel == Int(CGWindowLevelForKey(.desktopWindow)) + 1)
+        #expect(spec.windowLevel > Int(CGWindowLevelForKey(.desktopWindow)))
+        #expect(spec.windowLevel < Int(CGWindowLevelForKey(.desktopIconWindow)))
         #expect(spec.ignoresMouseEvents == true)
         let behavior = NSWindow.CollectionBehavior(rawValue: spec.collectionBehaviorRawValue)
         #expect(behavior.contains(.canJoinAllSpaces))
@@ -65,7 +67,7 @@ struct FloatingCharShellTests {
         #expect(gov.decision.pauseReasons == [.allDisplaysOccluded])
     }
 
-    @Test("AppSettingsStore round-trips ASCIIVisualConfig and media URL in isolated UserDefaults")
+    @Test("AppSettingsStore round-trips HD 10-bit ASCIIVisualConfig and media URL")
     func settingsPersistence() throws {
         let suiteName = "FloatingCharTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -74,12 +76,18 @@ struct FloatingCharShellTests {
         let store = AppSettingsStore(defaults: defaults)
         var config = ASCIIVisualConfig(
             ramp: .custom(" .#X"),
-            cellWidth: 14,
-            colorMode: .fullColor,
+            cellWidth: 6.5,
+            colorMode: .palette,
+            colorDepth: .sixteenBitHDR,
+            palette: .synthwave,
             scalingMode: .fit,
             brightness: 0.2,
             contrast: 1.5,
             gamma: 1.2,
+            saturation: 1.4,
+            sharpness: 0.7,
+            backgroundBleed: 0.15,
+            perPixelColor: true,
             maxFPS: 24,
             pauseOnLowPower: true
         )
@@ -99,32 +107,48 @@ struct FloatingCharShellTests {
         #expect(store.loadConfig() == ASCIIVisualConfig())
     }
 
-    @Test("WallpaperCoordinator draws static photo once with no active timer and toggles pause state")
+    @Test("WallpaperCoordinator loads static photo async, draws once with zero timer, presets & folder navigation work")
     @MainActor
-    func coordinatorStaticPhotoAndPause() async throws {
+    func coordinatorStaticPhotoPresetsAndNav() async throws {
         let suiteName = "FloatingCharCoordTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let tempPNG = FileManager.default.temporaryDirectory.appendingPathComponent("fc-photo-\(UUID().uuidString).png")
-        defer { try? FileManager.default.removeItem(at: tempPNG) }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fc-nav-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
 
-        var pixels = [UInt8](repeating: 200, count: 8 * 8 * 4)
-        let space = CGColorSpaceCreateDeviceRGB()
-        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        let ctx = try #require(CGContext(data: &pixels, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32, space: space, bitmapInfo: info))
-        let img = try #require(ctx.makeImage())
-        let dest = try #require(CGImageDestinationCreateWithURL(tempPNG as CFURL, UTType.png.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(dest, img, nil)
-        #expect(CGImageDestinationFinalize(dest))
+        let p1 = dir.appendingPathComponent("a.png")
+        let p2 = dir.appendingPathComponent("b.png")
+        for url in [p1, p2] {
+            var pixels = [UInt8](repeating: 200, count: 8 * 8 * 4)
+            let space = CGColorSpaceCreateDeviceRGB()
+            let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            let ctx = try #require(CGContext(data: &pixels, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32, space: space, bitmapInfo: info))
+            let img = try #require(ctx.makeImage())
+            let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, img, nil)
+            #expect(CGImageDestinationFinalize(dest))
+        }
 
-        let coordinator = WallpaperCoordinator(settingsStore: AppSettingsStore(defaults: defaults), attachDesktopWindows: false)
-        await coordinator.loadMedia(from: tempPNG, persistSelection: true)
+        let store = AppSettingsStore(defaults: defaults)
+        let coordinator = WallpaperCoordinator(settingsStore: store, attachDesktopWindows: false)
+        await coordinator.loadMedia(from: p1, persistSelection: true)
 
         #expect(coordinator.currentMediaKind == .photo)
         #expect(coordinator.drawCount == 1)
         #expect(!coordinator.hasActivePlaybackTimer)
         #expect(!coordinator.decision.shouldAnimate)
+        #expect(!coordinator.isLoadingMedia)
+
+        await coordinator.loadAdjacentMedia(offset: 1)
+        #expect(coordinator.currentMediaURL?.lastPathComponent == "b.png")
+
+        coordinator.applyPreset(.cyberpunk)
+        #expect(coordinator.config.colorMode == .palette)
+        #expect(coordinator.config.palette == .cyberpunk)
+        coordinator.flushPendingPersistence()
+        #expect(store.loadConfig().palette == .cyberpunk)
 
         coordinator.toggleUserPause()
         #expect(coordinator.isUserPaused)

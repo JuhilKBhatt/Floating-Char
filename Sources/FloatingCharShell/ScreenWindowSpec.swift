@@ -10,8 +10,10 @@ public struct ScreenWindowSpec: Equatable, Sendable {
     public let ignoresMouseEvents: Bool
     public let collectionBehaviorRawValue: UInt
 
+    /// One layer above `.desktopWindow` so the live layer sits cleanly above macOS `WallpaperAgent`
+    /// while remaining strictly below `.desktopIconWindow` (Finder icons).
     public static var desktopWindowLevel: Int {
-        Int(CGWindowLevelForKey(.desktopWindow))
+        Int(CGWindowLevelForKey(.desktopWindow)) + 1
     }
 
     public static var desktopCollectionBehavior: NSWindow.CollectionBehavior {

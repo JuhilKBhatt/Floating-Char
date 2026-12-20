@@ -3,21 +3,28 @@ import FloatingCharCore
 import Foundation
 import Metal
 
-/// Single-pass Metal ASCII renderer backed by a cached `CoreText` glyph atlas.
-/// Reusable across live `MTKView` draw passes and headless offscreen snapshot tests.
+/// Single-pass Metal ASCII renderer backed by a high-res mipmapped 2D-array glyph atlas
+/// and cached render pipelines for 8-bit, 10-bit Display P3, and 16-bit HDR Extended P3 targets.
 public final class ASCIIRenderer {
     public let device: MTLDevice
     public let commandQueue: MTLCommandQueue
     public let atlasBuilder: GlyphAtlasBuilder
 
-    private let pipelineState: MTLRenderPipelineState
-    private let samplerState: MTLSamplerState
-    private let outputPixelFormat: MTLPixelFormat
+    private let vertexFunction: MTLFunction
+    private let fragmentFunction: MTLFunction
+    private var pipelineCache: [MTLPixelFormat: MTLRenderPipelineState] = [:]
+    private let sourceSampler: MTLSamplerState
+    private let glyphSampler: MTLSamplerState
 
-    public init(
-        device: MTLDevice? = MTLCreateSystemDefaultDevice(),
-        outputPixelFormat: MTLPixelFormat = .bgra8Unorm
-    ) throws {
+    public static func pixelFormat(for colorDepth: ColorDepth) -> MTLPixelFormat {
+        switch colorDepth {
+        case .tenBit: .bgr10a2Unorm
+        case .sixteenBitHDR: .rgba16Float
+        case .eightBit: .bgra8Unorm
+        }
+    }
+
+    public init(device: MTLDevice? = MTLCreateSystemDefaultDevice()) throws {
         guard let resolvedDevice = device else {
             throw RendererError.metalDeviceUnavailable
         }
@@ -41,55 +48,86 @@ public final class ASCIIRenderer {
             throw RendererError.pipelineCreationFailed("Missing shader entry points")
         }
 
-        let pipelineDescriptor = MTLRenderPipelineDescriptor()
-        pipelineDescriptor.vertexFunction = vertexFunc
-        pipelineDescriptor.fragmentFunction = fragmentFunc
-        pipelineDescriptor.colorAttachments[0].pixelFormat = outputPixelFormat
-
-        do {
-            self.pipelineState = try resolvedDevice.makeRenderPipelineState(descriptor: pipelineDescriptor)
-        } catch {
-            throw RendererError.pipelineCreationFailed("Render pipeline failed: \(error)")
+        let sourceDesc = MTLSamplerDescriptor()
+        sourceDesc.minFilter = .linear
+        sourceDesc.magFilter = .linear
+        sourceDesc.sAddressMode = .clampToEdge
+        sourceDesc.tAddressMode = .clampToEdge
+        guard let srcSampler = resolvedDevice.makeSamplerState(descriptor: sourceDesc) else {
+            throw RendererError.pipelineCreationFailed("Failed to create source sampler")
         }
 
-        let samplerDescriptor = MTLSamplerDescriptor()
-        samplerDescriptor.minFilter = .linear
-        samplerDescriptor.magFilter = .linear
-        samplerDescriptor.sAddressMode = .clampToEdge
-        samplerDescriptor.tAddressMode = .clampToEdge
-        guard let sampler = resolvedDevice.makeSamplerState(descriptor: samplerDescriptor) else {
-            throw RendererError.pipelineCreationFailed("Failed to create sampler state")
+        let glyphDesc = MTLSamplerDescriptor()
+        glyphDesc.minFilter = .linear
+        glyphDesc.magFilter = .linear
+        glyphDesc.mipFilter = .linear
+        glyphDesc.maxAnisotropy = 4
+        glyphDesc.sAddressMode = .clampToEdge
+        glyphDesc.tAddressMode = .clampToEdge
+        guard let glySampler = resolvedDevice.makeSamplerState(descriptor: glyphDesc) else {
+            throw RendererError.pipelineCreationFailed("Failed to create glyph sampler")
         }
 
         self.device = resolvedDevice
         self.commandQueue = queue
-        self.atlasBuilder = GlyphAtlasBuilder(device: resolvedDevice)
-        self.samplerState = sampler
-        self.outputPixelFormat = outputPixelFormat
+        self.atlasBuilder = GlyphAtlasBuilder(device: resolvedDevice, commandQueue: queue)
+        self.vertexFunction = vertexFunc
+        self.fragmentFunction = fragmentFunc
+        self.sourceSampler = srcSampler
+        self.glyphSampler = glySampler
+
+        // Pre-warm common output formats.
+        for fmt in [MTLPixelFormat.bgr10a2Unorm, .rgba16Float, .bgra8Unorm] {
+            _ = try pipelineState(for: fmt)
+        }
     }
 
-    /// Encodes a single-pass ASCII draw into the provided render pass descriptor and presents `drawable`.
+    private func pipelineState(for pixelFormat: MTLPixelFormat) throws -> MTLRenderPipelineState {
+        if let cached = pipelineCache[pixelFormat] {
+            return cached
+        }
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.vertexFunction = vertexFunction
+        descriptor.fragmentFunction = fragmentFunction
+        descriptor.colorAttachments[0].pixelFormat = pixelFormat
+        do {
+            let state = try device.makeRenderPipelineState(descriptor: descriptor)
+            pipelineCache[pixelFormat] = state
+            return state
+        } catch {
+            throw RendererError.pipelineCreationFailed("Pipeline failed for \(pixelFormat): \(error)")
+        }
+    }
+
+    /// Encodes a single-pass HD ASCII draw using Retina-aware `backingScaleFactor`.
     public func render(
         sourceTexture: MTLTexture,
         renderPassDescriptor: MTLRenderPassDescriptor,
         drawable: MTLDrawable?,
         viewportSize: CGSize,
+        backingScaleFactor: CGFloat = 2.0,
+        outputPixelFormat: MTLPixelFormat = .bgr10a2Unorm,
         config: ASCIIVisualConfig,
-        waitUntilCompleted: Bool = false
+        waitUntilCompleted: Bool = false,
+        completion: (@Sendable () -> Void)? = nil
     ) throws {
         guard let commandBuffer = commandQueue.makeCommandBuffer(),
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
+            completion?()
             throw RendererError.commandBufferFailed
         }
 
+        let pipeline = try pipelineState(for: outputPixelFormat)
+        let scale = max(1.0, Double(backingScaleFactor))
+        let cellPixelWidth = max(2.0, config.cellWidth * scale)
         let metrics = ASCIIGridCalculator.gridMetrics(
             viewportSize: viewportSize,
-            cellWidth: config.cellWidth
+            cellWidth: cellPixelWidth
         )
+        let effectiveCellSize = CGSize(width: cellPixelWidth, height: cellPixelWidth * ASCIIGridCalculator.defaultCellAspectRatio)
+
         let atlasKey = GlyphAtlasKey(
             characters: config.ramp.characters,
-            cellPixelWidth: Int(metrics.cellWidth.rounded()),
-            cellPixelHeight: Int(metrics.cellHeight.rounded()),
             fontName: config.fontName
         )
         let atlas = try atlasBuilder.atlas(for: atlasKey)
@@ -103,20 +141,24 @@ public final class ASCIIRenderer {
 
         var uniforms = ASCIIUniforms(
             viewportSize: metrics.viewportSize,
-            cellSize: CGSize(width: metrics.cellWidth, height: metrics.cellHeight),
+            cellSize: effectiveCellSize,
             uvTransform: uvTransform,
             glyphCount: atlas.glyphCount,
             config: config
         )
 
-        encoder.setRenderPipelineState(pipelineState)
+        encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentTexture(sourceTexture, index: 0)
         encoder.setFragmentTexture(atlas.texture, index: 1)
-        encoder.setFragmentSamplerState(samplerState, index: 0)
+        encoder.setFragmentSamplerState(sourceSampler, index: 0)
+        encoder.setFragmentSamplerState(glyphSampler, index: 1)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ASCIIUniforms>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
 
+        if let completion {
+            commandBuffer.addCompletedHandler { _ in completion() }
+        }
         if let drawable {
             commandBuffer.present(drawable)
         }
@@ -134,13 +176,16 @@ public final class ASCIIRenderer {
     public func renderOffscreen(
         sourceTexture: MTLTexture,
         outputSize: CGSize,
+        backingScaleFactor: CGFloat = 1.0,
+        pixelFormat: MTLPixelFormat? = nil,
         config: ASCIIVisualConfig
     ) throws -> MTLTexture {
         let width = max(1, Int(outputSize.width.rounded()))
         let height = max(1, Int(outputSize.height.rounded()))
+        let targetFormat = pixelFormat ?? Self.pixelFormat(for: config.colorDepth)
 
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: outputPixelFormat,
+            pixelFormat: targetFormat,
             width: width,
             height: height,
             mipmapped: false
@@ -168,6 +213,8 @@ public final class ASCIIRenderer {
             renderPassDescriptor: pass,
             drawable: nil,
             viewportSize: CGSize(width: width, height: height),
+            backingScaleFactor: backingScaleFactor,
+            outputPixelFormat: targetFormat,
             config: config,
             waitUntilCompleted: true
         )

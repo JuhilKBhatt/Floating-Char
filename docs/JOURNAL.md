@@ -27,8 +27,8 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.0 MVP Complete**: All 4 SwiftPM modules, `FloatingCharApp` menu-bar shell, and 20 automated tests are green and promoted to `main`.
-- Next candidates (Post-v1 roadmap): per-display independent media, Launch at Login (`SMAppService`), preset library & custom font picker, drag-and-drop playlists, and notarized `.dmg` / Homebrew distribution.
+- **v1.1 HD 10-Bit & Responsive UI Complete**: Mipmapped `64×128` 2D-array glyph atlas, 10-bit Display P3 / 16-bit HDR pipeline, 4K/16-bit P3 photo & video decoding, async off-main-thread media loading (`GIFDecodeActor`), non-blocking GPU frame coalescing, detachable Inspector window, and visual verification across all 15 real wallpapers in `Tests/Fixtures/`. **23/23 tests passing.**
+- Next candidates (Post-v1 roadmap): per-display independent media, Launch at Login (`SMAppService`), preset library, drag-and-drop playlists, and notarized `.dmg` / Homebrew distribution.
 
 ---
 
@@ -44,6 +44,16 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-20 — v1.1 HD Retina 2D-Array Atlas, 10-Bit/16-Bit Color & Responsive UI
+- **Completed** (`feature/hd-10bit-responsive-ui`):
+  - **Core (`ASCIIConfig`)**: Added `ColorDepth` (`tenBit` P3 default, `sixteenBitHDR` Extended P3, `eightBit`), `ColorPalette` (7 smooth 4-stop gradients), `HDDensityPreset` (`ultraHD`–`retro`, `3–36 pt`), `saturation`, `sharpness`, `backgroundBleed`, `perPixelColor`, `supportedFonts`, and backward-compatible `Codable` decoding. Defaulted to `Full Color`, `10-Bit P3`, `Dense` ramp, `HD (7 pt)`, `gamma = 1.25`, `saturation = 1.25`, `sharpness = 0.50`, `backgroundBleed = 0.16`.
+  - **Renderer (`GlyphAtlasBuilder`, `ASCIIShader.metal`, `ASCIIRenderer`)**: Replaced 1D strip with a mipmapped `64×128` `MTLTextureType.type2DArray` atlas (LRU-cached by `(characters, fontName)` so dragging Cell Size never invokes `CoreText`). Expanded `ASCIIUniforms` to 96 bytes, added local edge-contrast sharpening, per-pixel color detail, stroke-brightness lift for moody wallpapers, 7 multi-color palettes, ambient underlay, trilinear anisotropic filtering, and cached `.bgr10a2Unorm` / `.rgba16Float` / `.bgra8Unorm` pipelines.
+  - **Media (`StaticPhotoLoader`, `StreamingGIFDecoder`, `VideoFrameProvider`)**: Raised photo cap to `4096 px`, added 16-bit float Display P3 (`.rgba16Float`) photo decoding, 3-slot Display P3 `GIFDecodeActor` for off-main-thread streaming, and `kCVPixelFormatType_64RGBAHalf` zero-copy video output.
+  - **Shell & UI (`DesktopWindowController`, `WallpaperCoordinator`, `SettingsWindowController`, `MenuBarView`)**: Raised desktop window level to `.desktopWindow + 1` (above `WallpaperAgent`, below Finder icons), applied Retina `backingScaleFactor` and dynamic `CAMetalLayer` color spaces, added non-blocking `maxInFlightFrames = 2` coalescing, async off-main-thread loading with cancellation & debounced persistence, Prev/Next folder navigation, quick presets, non-dismissing tint swatches + hue slider, app-activation fix for `NSOpenPanel`, startup loading in `AppDelegate`, and a detachable floating Inspector window.
+  - **Verification**: Visually inspected 1080p HD renders of `AstronautJellyfish.jpg`, `BannerSagaOst.png` (16-bit), and `lost-signal-moewalls-com.mp4` (4K video); tuned stroke size & brightness lift; verified **23/23 tests passing** including all 15 user wallpapers in `Tests/Fixtures/`.
+- **Next**:
+  - Gather live desktop feedback on the updated Inspector window and 10-bit HD background.
 
 ### 2026-12-20 — v1.0 MVP Built, Tested & Promoted to `main`
 - **Completed**:

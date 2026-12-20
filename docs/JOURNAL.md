@@ -38,10 +38,18 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 - **Zero-copy & bounded-RAM media decoding**: Bridge `AVFoundation` video `CVPixelBuffer`s directly to Metal via `CVMetalTextureCache`, and stream GIF frames via `CGImageSource` into reusable textures (clamping `< 20ms` GIF delays to `100ms`).
 - **Battery & Occlusion Governor**: Pause decoding/rendering on display sleep, screen lock, or `>= 95%` window occlusion (`CGWindowListCopyWindowInfo` bounds check, no Screen Recording permission needed), and throttle FPS in Low Power Mode (`24–30 FPS` normal cap, `<= 15 FPS` Low Power).
 - **Mandatory tests**: No feature or bug fix is complete without automated test coverage passing cleanly (including pure math/governor unit tests and headless offscreen Metal texture verification).
+- **Gitflow (`main` ← `dev` ← `feature/*`)**: Never commit straight to `main` or `dev`; every task runs on a `feature/*` branch off `dev`, verifies tests, auto-merges (`--no-ff`) into `dev`, and promotes `dev` → `main` upon completing milestones.
 
 ---
 
 ## Progress Log
+
+### 2026-12-20 — Enforced `main` ← `dev` ← `feature/*` Auto-Branch & Merge Workflow
+- **Completed**:
+  - Initialized the `dev` integration branch from `main`.
+  - Updated `AGENTS.md` to mandate automatic `feature/<slug>` creation off `dev`, test verification, automatic `--no-ff` merging back into `dev`, and milestone promotion from `dev` to `main`.
+- **Next**:
+  - Branch `feature/project-scaffold` off `dev`, initialize `Package.swift`, and implement `FloatingCharCore` with unit tests.
 
 ### 2026-12-20 — Architecture Decisions Formalized in `AGENTS.md`
 - **Completed**:

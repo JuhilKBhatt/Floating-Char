@@ -1,0 +1,45 @@
+import CoreGraphics
+import FloatingCharCore
+import simd
+
+/// Uniform payload matching `struct ASCIIUniforms` in `ASCIIShader.metal` byte-for-byte.
+public struct ASCIIUniforms: Equatable, Sendable {
+    public var viewportSize: SIMD2<Float>
+    public var cellSize: SIMD2<Float>
+    public var uvScale: SIMD2<Float>
+    public var glyphCount: SIMD2<Float>
+    public var tintColor: SIMD4<Float>
+    public var backgroundColor: SIMD4<Float>
+    public var brightness: Float
+    public var contrast: Float
+    public var gamma: Float
+    public var colorMode: UInt32
+
+    public init(
+        viewportSize: CGSize,
+        cellSize: CGSize,
+        uvTransform: UVTransform,
+        glyphCount: Int,
+        config: ASCIIVisualConfig
+    ) {
+        self.viewportSize = SIMD2(Float(max(1, viewportSize.width)), Float(max(1, viewportSize.height)))
+        self.cellSize = SIMD2(Float(max(1, cellSize.width)), Float(max(1, cellSize.height)))
+        self.uvScale = SIMD2(Float(uvTransform.scaleX), Float(uvTransform.scaleY))
+        self.glyphCount = SIMD2(Float(max(1, glyphCount)), 0)
+        self.tintColor = SIMD4(Float(config.tintColor.red), Float(config.tintColor.green), Float(config.tintColor.blue), 1)
+        self.backgroundColor = SIMD4(Float(config.backgroundColor.red), Float(config.backgroundColor.green), Float(config.backgroundColor.blue), 1)
+        self.brightness = Float(config.brightness)
+        self.contrast = Float(config.contrast)
+        self.gamma = Float(config.gamma)
+        self.colorMode = Self.colorModeCode(config.colorMode)
+    }
+
+    public static func colorModeCode(_ mode: ColorMode) -> UInt32 {
+        switch mode {
+        case .monochrome: 0
+        case .tinted: 1
+        case .fullColor: 2
+        case .inverted: 3
+        }
+    }
+}

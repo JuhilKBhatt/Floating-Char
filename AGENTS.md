@@ -92,6 +92,33 @@ The `docs/` directory holds project documentation and a shared engineering journ
 
 ---
 
-## Keeping This File Current
+## Build, Run & Test Commands
 
-When initializing or updating the build system (e.g., Swift Package Manager `Package.swift` or Xcode project), document the exact build, run, and test commands (such as `swift test` or `xcodebuild test`) and top-level directory layout in this file so future agent sessions have accurate one-command verification steps.
+```bash
+# Build all modules and the macOS menu-bar executable
+swift build
+
+# Run the full automated test suite (Core, Renderer, Media, Shell)
+swift test
+
+# Launch the menu-bar desktop wallpaper app
+swift run FloatingCharApp
+```
+
+### Repository Layout
+```text
+Package.swift                       # Swift 6 / macOS 14+ package manifest
+Sources/
+  FloatingCharCore/                 # Pure ASCII math, ramps, GIF timing, PlaybackGovernor
+  FloatingCharRenderer/             # CoreText glyph atlas, ASCIIShader.metal, ASCIIRenderer
+    Resources/ASCIIShader.metal     # Single-pass Rec. 709 glyph-atlas Metal shader
+  FloatingCharMedia/                # StaticPhotoLoader, StreamingGIFDecoder, VideoFrameProvider
+  FloatingCharShell/                # DesktopWindowController, SystemMonitor, AppSettingsStore, MenuBarView
+  FloatingCharApp/                  # @main LSUIElement MenuBarExtra entrypoint
+Tests/
+  FloatingCharCoreTests/            # Deterministic unit tests
+  FloatingCharRendererTests/        # Headless GPU offscreen render & atlas cache tests
+  FloatingCharMediaTests/           # PNG/GIF/MOV fixture integration & error tests
+  FloatingCharShellTests/           # Window spec, occlusion filter, persistence & coordinator tests
+docs/                               # Shared engineering journal & architecture docs
+```

@@ -9,7 +9,8 @@ let package = Package(
     ],
     products: [
         .library(name: "FloatingCharCore", targets: ["FloatingCharCore"]),
-        .library(name: "FloatingCharRenderer", targets: ["FloatingCharRenderer"])
+        .library(name: "FloatingCharRenderer", targets: ["FloatingCharRenderer"]),
+        .library(name: "FloatingCharMedia", targets: ["FloatingCharMedia"])
     ],
     targets: [
         .target(
@@ -22,6 +23,10 @@ let package = Package(
                 .copy("Resources/ASCIIShader.metal")
             ]
         ),
+        .target(
+            name: "FloatingCharMedia",
+            dependencies: ["FloatingCharCore"]
+        ),
         .testTarget(
             name: "FloatingCharCoreTests",
             dependencies: ["FloatingCharCore"]
@@ -29,6 +34,10 @@ let package = Package(
         .testTarget(
             name: "FloatingCharRendererTests",
             dependencies: ["FloatingCharCore", "FloatingCharRenderer"]
+        ),
+        .testTarget(
+            name: "FloatingCharMediaTests",
+            dependencies: ["FloatingCharCore", "FloatingCharMedia"]
         )
     ]
 )

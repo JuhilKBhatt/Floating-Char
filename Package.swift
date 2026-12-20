@@ -10,7 +10,9 @@ let package = Package(
     products: [
         .library(name: "FloatingCharCore", targets: ["FloatingCharCore"]),
         .library(name: "FloatingCharRenderer", targets: ["FloatingCharRenderer"]),
-        .library(name: "FloatingCharMedia", targets: ["FloatingCharMedia"])
+        .library(name: "FloatingCharMedia", targets: ["FloatingCharMedia"]),
+        .library(name: "FloatingCharShell", targets: ["FloatingCharShell"]),
+        .executable(name: "FloatingCharApp", targets: ["FloatingCharApp"])
     ],
     targets: [
         .target(
@@ -27,6 +29,18 @@ let package = Package(
             name: "FloatingCharMedia",
             dependencies: ["FloatingCharCore"]
         ),
+        .target(
+            name: "FloatingCharShell",
+            dependencies: [
+                "FloatingCharCore",
+                "FloatingCharMedia",
+                "FloatingCharRenderer"
+            ]
+        ),
+        .executableTarget(
+            name: "FloatingCharApp",
+            dependencies: ["FloatingCharShell"]
+        ),
         .testTarget(
             name: "FloatingCharCoreTests",
             dependencies: ["FloatingCharCore"]
@@ -38,6 +52,10 @@ let package = Package(
         .testTarget(
             name: "FloatingCharMediaTests",
             dependencies: ["FloatingCharCore", "FloatingCharMedia"]
+        ),
+        .testTarget(
+            name: "FloatingCharShellTests",
+            dependencies: ["FloatingCharCore", "FloatingCharShell"]
         )
     ]
 )

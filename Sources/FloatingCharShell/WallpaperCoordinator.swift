@@ -6,23 +6,67 @@ import FloatingCharRenderer
 import Foundation
 import Metal
 
+private struct SendableTexture: @unchecked Sendable {
+    let texture: MTLTexture
+}
+
+private struct SendableDevice: @unchecked Sendable {
+    let device: MTLDevice
+}
+
+/// One-click curated visual presets combining HD density, 10-bit/16-bit color, and ramps.
+public enum StylePreset: String, CaseIterable, Identifiable, Sendable {
+    case hdColor
+    case cyberpunk
+    case sunset
+    case matrix
+    case crispMono
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .hdColor: "HD Color"
+        case .cyberpunk: "Cyberpunk"
+        case .sunset: "Sunset"
+        case .matrix: "Matrix"
+        case .crispMono: "Mono"
+        }
+    }
+}
+
 /// Main-actor coordinator wiring `AppSettingsStore`, `PlaybackGovernor`, `SystemMonitor`,
-/// media decoders, `ASCIIRenderer`, and `DesktopWindowController`.
+/// async off-main-thread media decoders, `ASCIIRenderer`, and `DesktopWindowController`.
 @MainActor
 public final class WallpaperCoordinator: ObservableObject {
     @Published public var config: ASCIIVisualConfig {
         didSet {
             guard config != oldValue else { return }
-            settingsStore.saveConfig(config)
-            governor.inputs.maxFPS = config.maxFPS
-            governor.inputs.pauseOnLowPower = config.pauseOnLowPower
-            syncPlaybackState()
-            redrawCurrentFrameIfAvailable()
+            scheduleConfigSave()
+
+            let fpsChanged = oldValue.maxFPS != config.maxFPS
+            let lowPowerChanged = oldValue.pauseOnLowPower != config.pauseOnLowPower
+            if fpsChanged || lowPowerChanged {
+                governor.inputs.maxFPS = config.maxFPS
+                governor.inputs.pauseOnLowPower = config.pauseOnLowPower
+                syncPlaybackState()
+            }
+
+            if oldValue.colorDepth != config.colorDepth, currentMediaKind == .photo, let url = currentMediaURL {
+                Task { [weak self] in
+                    await self?.loadMedia(from: url, persistSelection: false)
+                }
+                return
+            }
+
+            scheduleRedraw()
         }
     }
 
     @Published public private(set) var currentMediaURL: URL?
     @Published public private(set) var currentMediaKind: MediaKind?
+    @Published public private(set) var mediaDetailText: String = ""
+    @Published public private(set) var isLoadingMedia: Bool = false
     @Published public private(set) var isUserPaused: Bool = false
     @Published public private(set) var decision: PlaybackDecision
     @Published public private(set) var lastErrorMessage: String?
@@ -38,13 +82,17 @@ public final class WallpaperCoordinator: ObservableObject {
 
     private var governor = PlaybackGovernor()
     private var staticTexture: MTLTexture?
-    private var gifDecoder: StreamingGIFDecoder?
+    private var gifActor: GIFDecodeActor?
     private var currentGIFTexture: MTLTexture?
     private var nextGIFFrameDeadline: TimeInterval = 0
+    private var isDecodingGIFFrame = false
     private var videoProvider: VideoFrameProvider?
     private var scopedMediaURL: URL?
     private var playbackTimer: Timer?
     private var activeTimerInterval: TimeInterval = 0
+    private var saveWorkItem: DispatchWorkItem?
+    private var redrawScheduled = false
+    private var loadGeneration: UInt64 = 0
     private var hasStarted = false
 
     public init(
@@ -87,7 +135,7 @@ public final class WallpaperCoordinator: ObservableObject {
                     self.governor.inputs.connectedDisplayIDs = ids
                     self.systemMonitor.updateTrackedDisplays(ids)
                     self.syncPlaybackState()
-                    self.redrawCurrentFrameIfAvailable()
+                    self.scheduleRedraw()
                 }
             }
         }
@@ -120,6 +168,7 @@ public final class WallpaperCoordinator: ObservableObject {
     }
 
     public func shutdown() {
+        flushPendingPersistence()
         stopTimer()
         releaseCurrentMedia()
         systemMonitor.stop()
@@ -128,6 +177,12 @@ public final class WallpaperCoordinator: ObservableObject {
             scoped.stopAccessingSecurityScopedResource()
             scopedMediaURL = nil
         }
+    }
+
+    public func flushPendingPersistence() {
+        saveWorkItem?.cancel()
+        saveWorkItem = nil
+        settingsStore.saveConfig(config)
     }
 
     public func toggleUserPause() {
@@ -143,16 +198,73 @@ public final class WallpaperCoordinator: ObservableObject {
     }
 
     public func resetDefaults() {
+        saveWorkItem?.cancel()
+        saveWorkItem = nil
         config = settingsStore.resetConfig()
     }
 
+    public func applyPreset(_ preset: StylePreset) {
+        var next = config
+        switch preset {
+        case .hdColor:
+            next.ramp = .dense
+            next.cellWidth = HDDensityPreset.hd.cellWidthPoints
+            next.colorMode = .fullColor
+            next.colorDepth = .tenBit
+            next.perPixelColor = true
+            next.saturation = 1.2
+            next.sharpness = 0.5
+            next.contrast = 1.15
+            next.brightness = 0.0
+            next.backgroundBleed = 0.08
+        case .cyberpunk:
+            next.ramp = .dense
+            next.cellWidth = HDDensityPreset.hd.cellWidthPoints
+            next.colorMode = .palette
+            next.palette = .cyberpunk
+            next.colorDepth = .tenBit
+            next.sharpness = 0.6
+            next.contrast = 1.25
+            next.backgroundBleed = 0.10
+        case .sunset:
+            next.ramp = .standard
+            next.cellWidth = HDDensityPreset.hd.cellWidthPoints
+            next.colorMode = .palette
+            next.palette = .sunset
+            next.colorDepth = .tenBit
+            next.sharpness = 0.4
+            next.contrast = 1.15
+            next.backgroundBleed = 0.08
+        case .matrix:
+            next.ramp = .dense
+            next.cellWidth = 8.0
+            next.colorMode = .palette
+            next.palette = .matrix
+            next.sharpness = 0.55
+            next.contrast = 1.35
+            next.backgroundBleed = 0.04
+        case .crispMono:
+            next.ramp = .dense
+            next.cellWidth = HDDensityPreset.ultraHD.cellWidthPoints
+            next.colorMode = .monochrome
+            next.sharpness = 0.65
+            next.contrast = 1.30
+            next.backgroundBleed = 0.0
+        }
+        config = next
+    }
+
     public func pickMediaWithPanel() {
+        NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.title = "Choose Wallpaper Media"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.image, .gif, .movie, .video, .mpeg4Movie, .quickTimeMovie]
+        if let dir = currentMediaURL?.deletingLastPathComponent() {
+            panel.directoryURL = dir
+        }
         panel.begin { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor [weak self] in
@@ -161,72 +273,168 @@ public final class WallpaperCoordinator: ObservableObject {
         }
     }
 
+    /// Steps backward (`-1`) or forward (`+1`) through supported sibling media files in the same folder.
+    public func loadAdjacentMedia(offset: Int) async {
+        guard let currentURL = currentMediaURL else { return }
+        let directory = currentURL.deletingLastPathComponent()
+        guard let contents = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentTypeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+
+        let supported = contents
+            .filter { (try? MediaSourceDetector.detect(url: $0)) != nil }
+            .sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
+        guard supported.count > 1,
+              let idx = supported.firstIndex(where: { $0.standardizedFileURL == currentURL.standardizedFileURL }) else {
+            return
+        }
+
+        let nextIdx = (idx + offset + supported.count) % supported.count
+        await loadMedia(from: supported[nextIdx], persistSelection: true)
+    }
+
     public func loadMedia(from url: URL, persistSelection: Bool = true) async {
         guard let device = renderer?.device else {
             lastErrorMessage = RendererError.metalDeviceUnavailable.localizedDescription
             return
         }
 
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        isLoadingMedia = true
         lastErrorMessage = nil
-        stopTimer()
-        releaseCurrentMedia()
+
+        let preferDeep = config.colorDepth.usesDeepColorPipeline
+
+        let sendableDevice = SendableDevice(device: device)
 
         do {
-            let kind = try MediaSourceDetector.detect(url: url)
-            switch kind {
+            let detectedKind = try await Task.detached(priority: .userInitiated) {
+                try MediaSourceDetector.detect(url: url)
+            }.value
+            guard generation == loadGeneration else { return }
+
+            switch detectedKind {
             case .photo:
-                let texture = try StaticPhotoLoader.loadTexture(from: url, device: device)
+                let wrappedTexture = try await Task.detached(priority: .userInitiated) {
+                    SendableTexture(texture: try StaticPhotoLoader.loadTexture(
+                        from: url,
+                        device: sendableDevice.device,
+                        maxPixelDimension: StaticPhotoLoader.defaultMaxPixelDimension,
+                        preferDeepColor: preferDeep
+                    ))
+                }.value
+                let texture = wrappedTexture.texture
+                guard generation == loadGeneration else { return }
+
+                stopTimer()
+                releaseCurrentMedia()
                 staticTexture = texture
                 currentMediaKind = .photo
                 currentMediaURL = url
+                let bitLabel = texture.pixelFormat == .rgba16Float ? "16-bit P3" : "8-bit"
+                mediaDetailText = "\(texture.width)×\(texture.height) · \(bitLabel)"
                 governor.inputs.mediaKind = .photo
                 if persistSelection { settingsStore.saveMediaURL(url) }
+                isLoadingMedia = false
                 syncPlaybackState()
-                drawTexture(texture)
+                drawTextureNow(texture)
 
             case .gif:
-                let decoder = try StreamingGIFDecoder(url: url, device: device, ringSize: 2)
-                gifDecoder = decoder
-                let firstFrame = try decoder.nextFrame()
+                let actor = try await Task.detached(priority: .userInitiated) {
+                    try GIFDecodeActor(url: url, device: sendableDevice.device, ringSize: 3)
+                }.value
+                let firstFrame = try await actor.nextFrame()
+                guard generation == loadGeneration else { return }
+
+                stopTimer()
+                releaseCurrentMedia()
+                gifActor = actor
                 currentGIFTexture = firstFrame.texture
                 nextGIFFrameDeadline = ProcessInfo.processInfo.systemUptime + firstFrame.delay
                 currentMediaKind = .gif
                 currentMediaURL = url
+                mediaDetailText = "\(Int(actor.frameSize.width))×\(Int(actor.frameSize.height)) · GIF (\(actor.frameCount)f)"
                 governor.inputs.mediaKind = .gif
                 if persistSelection { settingsStore.saveMediaURL(url) }
-                drawTexture(firstFrame.texture)
+                isLoadingMedia = false
+                drawTextureNow(firstFrame.texture)
                 syncPlaybackState()
 
             case .video:
-                let provider = try await VideoFrameProvider(url: url, device: device)
+                let provider = try await VideoFrameProvider(url: url, device: device, preferDeepColor: preferDeep)
+                guard generation == loadGeneration else {
+                    provider.stop()
+                    return
+                }
+
+                stopTimer()
+                releaseCurrentMedia()
                 videoProvider = provider
                 currentMediaKind = .video
                 currentMediaURL = url
+                let depthText = preferDeep ? "10-bit+" : "8-bit"
+                mediaDetailText = "Video · \(Int(provider.nominalFrameRate.rounded())) FPS · \(depthText)"
                 governor.inputs.mediaKind = .video
                 if persistSelection { settingsStore.saveMediaURL(url) }
+                isLoadingMedia = false
                 syncPlaybackState()
                 if let initial = provider.copyLatestFrame() ?? provider.copyCurrentPixelBufferTexture() {
-                    drawTexture(initial)
+                    mediaDetailText = "\(initial.width)×\(initial.height) · \(Int(provider.nominalFrameRate.rounded())) FPS · \(depthText)"
+                    drawTextureNow(initial)
                 }
             }
         } catch {
+            guard generation == loadGeneration else { return }
+            isLoadingMedia = false
             lastErrorMessage = error.localizedDescription
             currentMediaKind = nil
             currentMediaURL = nil
+            mediaDetailText = ""
             governor.inputs.mediaKind = nil
             syncPlaybackState()
         }
     }
 
     public func clearMedia() {
+        loadGeneration &+= 1
+        isLoadingMedia = false
         stopTimer()
         releaseCurrentMedia()
         currentMediaURL = nil
         currentMediaKind = nil
+        mediaDetailText = ""
         lastErrorMessage = nil
         governor.inputs.mediaKind = nil
         settingsStore.saveMediaURL(nil)
         syncPlaybackState()
+    }
+
+    private func scheduleConfigSave() {
+        saveWorkItem?.cancel()
+        let snapshot = config
+        let store = settingsStore
+        let item = DispatchWorkItem {
+            store.saveConfig(snapshot)
+        }
+        saveWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: item)
+    }
+
+    private func scheduleRedraw() {
+        guard !redrawScheduled else { return }
+        redrawScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.redrawScheduled = false
+            if let texture = self.staticTexture ?? self.currentGIFTexture ?? self.videoProvider?.currentTexture {
+                self.drawTextureNow(texture)
+            }
+        }
     }
 
     private func syncPlaybackState() {
@@ -278,27 +486,28 @@ public final class WallpaperCoordinator: ObservableObject {
         case .photo, .none:
             stopTimer()
         case .gif:
-            guard let decoder = gifDecoder else { return }
+            guard let actor = gifActor, !isDecodingGIFFrame else { return }
             let now = ProcessInfo.processInfo.systemUptime
-            if now >= nextGIFFrameDeadline, let frame = try? decoder.nextFrame() {
-                currentGIFTexture = frame.texture
-                nextGIFFrameDeadline = now + frame.delay
-                drawTexture(frame.texture)
+            guard now >= nextGIFFrameDeadline else { return }
+            isDecodingGIFFrame = true
+            let gen = loadGeneration
+            Task { [weak self] in
+                let frame = try? await actor.nextFrame()
+                guard let self else { return }
+                self.isDecodingGIFFrame = false
+                guard gen == self.loadGeneration, let frame, self.decision.shouldAnimate else { return }
+                self.currentGIFTexture = frame.texture
+                self.nextGIFFrameDeadline = ProcessInfo.processInfo.systemUptime + frame.delay
+                self.drawTextureNow(frame.texture)
             }
         case .video:
             if let texture = videoProvider?.copyLatestFrame() {
-                drawTexture(texture)
+                drawTextureNow(texture)
             }
         }
     }
 
-    private func redrawCurrentFrameIfAvailable() {
-        if let texture = staticTexture ?? currentGIFTexture ?? videoProvider?.currentTexture {
-            drawTexture(texture)
-        }
-    }
-
-    private func drawTexture(_ texture: MTLTexture) {
+    private func drawTextureNow(_ texture: MTLTexture) {
         drawCount += 1
         guard let windowController else { return }
         let activeIDs = governor.activeDisplayIDs
@@ -312,7 +521,8 @@ public final class WallpaperCoordinator: ObservableObject {
     private func releaseCurrentMedia() {
         videoProvider?.stop()
         videoProvider = nil
-        gifDecoder = nil
+        gifActor = nil
+        isDecodingGIFFrame = false
         currentGIFTexture = nil
         staticTexture = nil
         nextGIFFrameDeadline = 0

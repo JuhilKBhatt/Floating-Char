@@ -5,11 +5,12 @@ import Metal
 
 /// Hardware-decoded, seamlessly looping video provider using `AVQueuePlayer`,
 /// `AVPlayerLooper`, `AVPlayerItemVideoOutput`, and a reusable `CVMetalTextureCache`
-/// for zero-copy `CVPixelBuffer` → `MTLTexture` handoff.
+/// for zero-copy `CVPixelBuffer` → `MTLTexture` handoff (16-bit half-float for 10-bit video).
 @MainActor
 public final class VideoFrameProvider {
     public let url: URL
     public let nominalFrameRate: Float
+    public let videoPixelFormat: MTLPixelFormat
 
     private let player: AVQueuePlayer
     private let looper: AVPlayerLooper
@@ -35,7 +36,7 @@ public final class VideoFrameProvider {
         return fps > 0 ? fps : 30
     }
 
-    public init(url: URL, device: MTLDevice) async throws {
+    public init(url: URL, device: MTLDevice, preferDeepColor: Bool = true) async throws {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw MediaError.fileNotFound(url.lastPathComponent)
         }
@@ -44,8 +45,11 @@ public final class VideoFrameProvider {
         let asset = AVURLAsset(url: url)
         let templateItem = AVPlayerItem(asset: asset)
 
+        let cvFormat: OSType = preferDeepColor ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_32BGRA
+        let metalFormat: MTLPixelFormat = preferDeepColor ? .rgba16Float : .bgra8Unorm
+
         let outputAttributes: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferPixelFormatTypeKey as String: cvFormat,
             kCVPixelBufferMetalCompatibilityKey as String: true
         ]
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: outputAttributes)
@@ -65,7 +69,8 @@ public final class VideoFrameProvider {
         let playerLooper = AVPlayerLooper(player: queuePlayer, templateItem: templateItem)
 
         self.url = url
-        self.nominalFrameRate = fps > 0 ? fps : 30
+        self.nominalFrameRate = fps
+        self.videoPixelFormat = metalFormat
         self.player = queuePlayer
         self.looper = playerLooper
         self.videoOutput = output
@@ -94,12 +99,9 @@ public final class VideoFrameProvider {
         isPlaying = false
     }
 
-    /// Pulls a new hardware-decoded frame if available and wraps it zero-copy as an `MTLTexture`.
-    /// Returns the new `MTLTexture`, or `nil` when no newer frame is ready for `hostTime`.
     public func copyLatestFrame(forHostTime hostTime: CFTimeInterval = CACurrentMediaTime()) -> MTLTexture? {
         guard let cache = textureCache else { return nil }
 
-        // Ensure the active item carries our video output (AVPlayerLooper duplicates items).
         if let currentItem = player.currentItem, !currentItem.outputs.contains(videoOutput) {
             currentItem.add(videoOutput)
         }
@@ -113,11 +115,13 @@ public final class VideoFrameProvider {
         return wrapPixelBuffer(pixelBuffer, cache: cache)
     }
 
-    /// Zero-copy wraps a `CVPixelBuffer` into an `MTLTexture` using the cached `CVMetalTextureCache`.
     func wrapPixelBuffer(_ pixelBuffer: CVPixelBuffer, cache: CVMetalTextureCache) -> MTLTexture? {
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         guard width > 0, height > 0 else { return nil }
+
+        let pfType = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        let format: MTLPixelFormat = (pfType == kCVPixelFormatType_64RGBAHalf) ? .rgba16Float : .bgra8Unorm
 
         var cvTexture: CVMetalTexture?
         let status = CVMetalTextureCacheCreateTextureFromImage(
@@ -125,7 +129,7 @@ public final class VideoFrameProvider {
             cache,
             pixelBuffer,
             nil,
-            .bgra8Unorm,
+            format,
             width,
             height,
             0,
@@ -137,13 +141,11 @@ public final class VideoFrameProvider {
             return nil
         }
 
-        // Retain the CVMetalTexture backing for the lifetime of the current frame.
         currentCVTexture = created
         currentTexture = metalTexture
         return metalTexture
     }
 
-    /// Utility to check whether a pixel buffer is available synchronously (used by tests & warmup).
     public func copyCurrentPixelBufferTexture() -> MTLTexture? {
         guard let cache = textureCache,
               let currentItem = player.currentItem else { return nil }

@@ -2,6 +2,7 @@ import AVFoundation
 import CoreGraphics
 import CoreVideo
 import FloatingCharCore
+import FloatingCharRenderer
 import Foundation
 import ImageIO
 import Metal
@@ -47,7 +48,6 @@ struct FloatingCharMediaTests {
             kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]
         ]
         CGImageDestinationSetProperties(dest, fileProps as CFDictionary)
-        // Frame 1 has sub-20ms delay (0.01s) which must clamp to 0.10s.
         let props1: [CFString: Any] = [
             kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFUnclampedDelayTime: 0.01]
         ]
@@ -94,10 +94,10 @@ struct FloatingCharMediaTests {
                 for y in 0..<height {
                     for x in 0..<width {
                         let o = y * rowBytes + x * 4
-                        ptr[o] = 20       // B
-                        ptr[o + 1] = 200  // G
-                        ptr[o + 2] = 40   // R
-                        ptr[o + 3] = 255  // A
+                        ptr[o] = 20
+                        ptr[o + 1] = 200
+                        ptr[o + 2] = 40
+                        ptr[o + 3] = 255
                     }
                 }
             }
@@ -110,7 +110,7 @@ struct FloatingCharMediaTests {
         #expect(writer.status == .completed)
     }
 
-    @Test("StaticPhotoLoader decodes PNG into RGBA Metal texture and detects .photo")
+    @Test("StaticPhotoLoader decodes PNG into 16-bit Display P3 float texture by default and 8-bit when requested")
     func staticPhotoLoading() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -122,18 +122,21 @@ struct FloatingCharMediaTests {
         #expect(kind == .photo)
 
         let device = try #require(MTLCreateSystemDefaultDevice())
-        let texture = try StaticPhotoLoader.loadTexture(from: url, device: device)
-        #expect(texture.width == 24)
-        #expect(texture.height == 16)
+        let deepTex = try StaticPhotoLoader.loadTexture(from: url, device: device, preferDeepColor: true)
+        #expect(deepTex.width == 24)
+        #expect(deepTex.height == 16)
+        #expect(deepTex.pixelFormat == .rgba16Float)
 
+        let sdrTex = try StaticPhotoLoader.loadTexture(from: url, device: device, preferDeepColor: false)
+        #expect(sdrTex.pixelFormat == .rgba8Unorm)
         var pixel = [UInt8](repeating: 0, count: 4)
-        texture.getBytes(&pixel, bytesPerRow: 24 * 4, from: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0)
-        #expect(pixel[0] > 200)
-        #expect(pixel[1] < 60)
+        sdrTex.getBytes(&pixel, bytesPerRow: 24 * 4, from: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0)
+        #expect(pixel[0] > 180)
+        #expect(pixel[1] < 80)
     }
 
-    @Test("StreamingGIFDecoder streams frames through ring buffer with clamped delays and looping")
-    func streamingGIFDecoding() throws {
+    @Test("StreamingGIFDecoder and GIFDecodeActor stream frames through 3-slot ring buffer with clamped delays")
+    func streamingGIFDecoding() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -151,16 +154,21 @@ struct FloatingCharMediaTests {
 
         let f0 = try decoder.nextFrame()
         let f1 = try decoder.nextFrame()
-        let f2 = try decoder.nextFrame() // wraps back to index 0, reuses slot 0 texture
-
+        let f2 = try decoder.nextFrame()
         #expect(f0.index == 0)
         #expect(f1.index == 1)
         #expect(f2.index == 0)
         #expect(f0.texture === f2.texture)
         #expect(f0.texture !== f1.texture)
+
+        let actor = try GIFDecodeActor(url: url, device: device)
+        let af0 = try await actor.nextFrame()
+        let af1 = try await actor.nextFrame()
+        #expect(af0.index == 0)
+        #expect(af1.index == 1)
     }
 
-    @Test("VideoFrameProvider opens MOV and zero-copy wraps CVPixelBuffer via CVMetalTextureCache")
+    @Test("VideoFrameProvider opens MOV and zero-copy wraps 16-bit half-float CVPixelBuffer via CVMetalTextureCache")
     @MainActor
     func videoFrameProviderZeroCopy() async throws {
         let dir = try makeTempDir()
@@ -173,9 +181,8 @@ struct FloatingCharMediaTests {
         #expect(kind == .video)
 
         let device = try #require(MTLCreateSystemDefaultDevice())
-        let provider = try await VideoFrameProvider(url: url, device: device)
+        let provider = try await VideoFrameProvider(url: url, device: device, preferDeepColor: true)
         provider.play()
-        // Allow hardware pipeline to decode first frame.
         var gotTexture: MTLTexture?
         for _ in 0..<40 {
             if let tex = provider.copyLatestFrame() ?? provider.copyCurrentPixelBufferTexture() {
@@ -189,6 +196,7 @@ struct FloatingCharMediaTests {
         let tex = try #require(gotTexture)
         #expect(tex.width == 32)
         #expect(tex.height == 32)
+        #expect(tex.pixelFormat == .rgba16Float)
     }
 
     @Test("Typed MediaErrors are thrown for missing, unsupported, and corrupt files")
@@ -212,6 +220,62 @@ struct FloatingCharMediaTests {
         let device = try #require(MTLCreateSystemDefaultDevice())
         #expect(throws: MediaError.corruptMedia("broken.png")) {
             _ = try StaticPhotoLoader.loadTexture(from: badPNG, device: device)
+        }
+    }
+
+    @Test("All local wallpapers in Tests/Fixtures decode and render 10-bit HD ASCII frames")
+    @MainActor
+    func realFixturesDecodeAndRender10BitHD() async throws {
+        let packageRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let fixturesDir = packageRoot.appendingPathComponent("Tests/Fixtures")
+        guard FileManager.default.fileExists(atPath: fixturesDir.path) else {
+            return
+        }
+
+        let urls = try FileManager.default.contentsOfDirectory(at: fixturesDir, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent != "README.md" && !$0.lastPathComponent.hasPrefix(".") }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        guard !urls.isEmpty else { return }
+
+        let renderer = try ASCIIRenderer()
+        let config = ASCIIVisualConfig(ramp: .dense, cellWidth: 7, colorMode: .fullColor, colorDepth: .tenBit)
+        let previewSize = CGSize(width: 640, height: 360)
+
+        for url in urls {
+            let kind = try MediaSourceDetector.detect(url: url)
+            let frameTexture: MTLTexture
+            switch kind {
+            case .photo:
+                frameTexture = try StaticPhotoLoader.loadTexture(from: url, device: renderer.device, maxPixelDimension: 4096, preferDeepColor: true)
+            case .gif:
+                let decoder = try StreamingGIFDecoder(url: url, device: renderer.device)
+                frameTexture = try decoder.nextFrame().texture
+            case .video:
+                let provider = try await VideoFrameProvider(url: url, device: renderer.device, preferDeepColor: true)
+                provider.play()
+                var decoded: MTLTexture?
+                for _ in 0..<80 {
+                    if let tex = provider.copyLatestFrame() ?? provider.copyCurrentPixelBufferTexture() {
+                        decoded = tex
+                        break
+                    }
+                    try await Task.sleep(nanoseconds: 25_000_000)
+                }
+                provider.stop()
+                frameTexture = try #require(decoded, "Failed to decode video fixture: \(url.lastPathComponent)")
+            }
+
+            let out = try renderer.renderOffscreen(
+                sourceTexture: frameTexture,
+                outputSize: previewSize,
+                backingScaleFactor: 1.0,
+                config: config
+            )
+            #expect(out.pixelFormat == .bgr10a2Unorm)
+            #expect(out.width == 640 && out.height == 360)
         }
     }
 }

@@ -11,9 +11,9 @@ public struct GIFFrame: @unchecked Sendable {
     public let delay: TimeInterval
 }
 
-/// Streams animated GIF frames on demand via `CGImageSource` into a reusable 2-texture
-/// `MTLTexture` ring buffer and a single reusable CPU RGBA buffer (bounded RAM).
-public final class StreamingGIFDecoder {
+/// Streams animated GIF frames on demand via `CGImageSource` into a reusable 3-texture
+/// `MTLTexture` ring buffer (Display P3) and a single reusable CPU RGBA buffer.
+public final class StreamingGIFDecoder: @unchecked Sendable {
     public let frameCount: Int
     public let frameSize: CGSize
     public let frameDelays: [TimeInterval]
@@ -27,7 +27,7 @@ public final class StreamingGIFDecoder {
     private var nextRingSlot: Int = 0
     private var currentIndex: Int = 0
 
-    public init(url: URL, device: MTLDevice, ringSize: Int = 2) throws {
+    public init(url: URL, device: MTLDevice, ringSize: Int = 3) throws {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw MediaError.fileNotFound(url.lastPathComponent)
         }
@@ -68,7 +68,7 @@ public final class StreamingGIFDecoder {
         desc.usage = [.shaderRead]
         desc.storageMode = .shared
 
-        let slots = max(1, min(ringSize, 3))
+        let slots = max(1, min(ringSize, 4))
         var pool: [MTLTexture] = []
         pool.reserveCapacity(slots)
         for _ in 0..<slots {
@@ -89,15 +89,12 @@ public final class StreamingGIFDecoder {
         self.pixelBuffer = [UInt8](repeating: 0, count: w * h * 4)
     }
 
-    /// Decodes frame at `currentIndex`, advances `currentIndex` with wrap-around, and uploads
-    /// into the next reusable ring-buffer texture slot.
     public func nextFrame() throws -> GIFFrame {
         let frame = try decodeFrame(at: currentIndex)
         currentIndex = (currentIndex + 1) % frameCount
         return frame
     }
 
-    /// Decodes a specific frame index into the next reusable ring-buffer slot.
     public func decodeFrame(at index: Int) throws -> GIFFrame {
         let safeIndex = ((index % frameCount) + frameCount) % frameCount
         let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
@@ -110,7 +107,8 @@ public final class StreamingGIFDecoder {
             into: &pixelBuffer,
             width: width,
             height: height,
-            bytesPerRow: bytesPerRow
+            bytesPerRow: bytesPerRow,
+            useDisplayP3: true
         )
 
         let texture = textures[nextRingSlot]
@@ -131,5 +129,27 @@ public final class StreamingGIFDecoder {
 
     public func reset() {
         currentIndex = 0
+    }
+}
+
+/// Off-main-thread actor wrapper around `StreamingGIFDecoder` so GIF rasterization never stalls the UI.
+public actor GIFDecodeActor {
+    private let decoder: StreamingGIFDecoder
+    public nonisolated let frameCount: Int
+    public nonisolated let frameSize: CGSize
+
+    public init(url: URL, device: MTLDevice, ringSize: Int = 3) throws {
+        let built = try StreamingGIFDecoder(url: url, device: device, ringSize: ringSize)
+        self.decoder = built
+        self.frameCount = built.frameCount
+        self.frameSize = built.frameSize
+    }
+
+    public func nextFrame() throws -> GIFFrame {
+        try decoder.nextFrame()
+    }
+
+    public func reset() {
+        decoder.reset()
     }
 }

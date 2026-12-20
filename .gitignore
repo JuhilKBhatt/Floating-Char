@@ -44,3 +44,7 @@ xcuserdata/
 *.ipa
 *.dSYM.zip
 *.dSYM
+
+# Local test media fixtures (keep README tracked, ignore dropped media)
+Tests/Fixtures/*
+!Tests/Fixtures/README.md

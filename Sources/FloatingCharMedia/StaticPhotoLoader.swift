@@ -4,13 +4,15 @@ import ImageIO
 import Metal
 
 /// Decodes and optionally downsamples a static photo once via `ImageIO` into an `MTLTexture`.
+/// Supports 16-bit float Display P3 (`.rgba16Float`) for full 10-bit/16-bit HDR color fidelity.
 public enum StaticPhotoLoader {
-    public static let defaultMaxPixelDimension = 2048
+    public static let defaultMaxPixelDimension = 4096
 
     public static func loadTexture(
         from url: URL,
         device: MTLDevice,
-        maxPixelDimension: Int = defaultMaxPixelDimension
+        maxPixelDimension: Int = defaultMaxPixelDimension,
+        preferDeepColor: Bool = true
     ) throws -> MTLTexture {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw MediaError.fileNotFound(url.lastPathComponent)
@@ -38,7 +40,68 @@ public enum StaticPhotoLoader {
             throw MediaError.zeroDimensions
         }
 
+        let useDeep = preferDeepColor || cgImage.bitsPerComponent > 8
+        if useDeep, let deepTexture = try? makeRGBA16FloatTexture(from: cgImage, device: device) {
+            return deepTexture
+        }
         return try makeRGBATexture(from: cgImage, device: device)
+    }
+
+    static func makeRGBA16FloatTexture(from image: CGImage, device: MTLDevice) throws -> MTLTexture {
+        let width = image.width
+        let height = image.height
+        let bytesPerRow = width * 8
+        var buffer = [UInt8](repeating: 0, count: bytesPerRow * height)
+
+        let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+            | CGBitmapInfo.floatComponents.rawValue
+            | CGBitmapInfo.byteOrder16Little.rawValue
+
+        let drawn = buffer.withUnsafeMutableBytes { raw -> Bool in
+            guard let base = raw.baseAddress,
+                  let context = CGContext(
+                    data: base,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 16,
+                    bytesPerRow: bytesPerRow,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                  ) else {
+                return false
+            }
+            context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else {
+            throw MediaError.corruptMedia("Unable to rasterize 16-bit Display P3 image.")
+        }
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        desc.storageMode = .shared
+
+        guard let texture = device.makeTexture(descriptor: desc) else {
+            throw MediaError.metalAllocationFailed
+        }
+
+        buffer.withUnsafeBytes { raw in
+            guard let ptr = raw.baseAddress else { return }
+            texture.replace(
+                region: MTLRegionMake2D(0, 0, width, height),
+                mipmapLevel: 0,
+                withBytes: ptr,
+                bytesPerRow: bytesPerRow
+            )
+        }
+        return texture
     }
 
     static func makeRGBATexture(from image: CGImage, device: MTLDevice) throws -> MTLTexture {
@@ -78,9 +141,11 @@ public enum StaticPhotoLoader {
         into buffer: inout [UInt8],
         width: Int,
         height: Int,
-        bytesPerRow: Int
+        bytesPerRow: Int,
+        useDisplayP3: Bool = true
     ) throws {
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let colorSpace = (useDisplayP3 ? CGColorSpace(name: CGColorSpace.displayP3) : nil)
+            ?? CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         let drawn = buffer.withUnsafeMutableBytes { raw -> Bool in
             guard let base = raw.baseAddress,

@@ -47,17 +47,108 @@ public enum CharacterRamp: Equatable, Hashable, Codable, Sendable {
 
 /// Output coloring mode applied in the Metal ASCII shader.
 public enum ColorMode: String, CaseIterable, Equatable, Hashable, Codable, Sendable {
-    case monochrome
-    case tinted
     case fullColor
+    case palette
+    case tinted
+    case monochrome
     case inverted
 
     public var displayName: String {
         switch self {
-        case .monochrome: "Monochrome"
-        case .tinted: "Tinted"
         case .fullColor: "Full Color"
+        case .palette: "Palette"
+        case .tinted: "Tinted"
+        case .monochrome: "Monochrome"
         case .inverted: "Inverted"
+        }
+    }
+}
+
+/// Render target color bit-depth and gamut mode.
+public enum ColorDepth: String, CaseIterable, Equatable, Hashable, Codable, Sendable {
+    case tenBit
+    case sixteenBitHDR
+    case eightBit
+
+    public var displayName: String {
+        switch self {
+        case .tenBit: "10-Bit P3"
+        case .sixteenBitHDR: "16-Bit HDR"
+        case .eightBit: "8-Bit sRGB"
+        }
+    }
+
+    public var shortBadge: String {
+        switch self {
+        case .tenBit: "10-BIT"
+        case .sixteenBitHDR: "16-BIT HDR"
+        case .eightBit: "8-BIT"
+        }
+    }
+
+    public var usesDeepColorPipeline: Bool {
+        self != .eightBit
+    }
+}
+
+/// Smooth 4-stop multi-color palettes mapped across luminance in 10-bit/16-bit precision.
+public enum ColorPalette: String, CaseIterable, Equatable, Hashable, Codable, Sendable {
+    case cyberpunk
+    case sunset
+    case ocean
+    case synthwave
+    case thermal
+    case matrix
+    case amber
+
+    public var displayName: String {
+        switch self {
+        case .cyberpunk: "Cyberpunk"
+        case .sunset: "Sunset"
+        case .ocean: "Ocean"
+        case .synthwave: "Synthwave"
+        case .thermal: "Thermal"
+        case .matrix: "Matrix"
+        case .amber: "Amber"
+        }
+    }
+
+    /// Stable numeric identifier matching `ASCIIShader.metal`.
+    public var code: UInt32 {
+        switch self {
+        case .cyberpunk: 0
+        case .sunset: 1
+        case .ocean: 2
+        case .synthwave: 3
+        case .thermal: 4
+        case .matrix: 5
+        case .amber: 6
+        }
+    }
+}
+
+/// Quick ASCII grid density presets expressed in display points (automatically scaled for Retina).
+public enum HDDensityPreset: String, CaseIterable, Equatable, Sendable {
+    case ultraHD
+    case hd
+    case balanced
+    case retro
+
+    public var displayName: String {
+        switch self {
+        case .ultraHD: "Ultra HD"
+        case .hd: "HD"
+        case .balanced: "Balanced"
+        case .retro: "Retro"
+        }
+    }
+
+    public var cellWidthPoints: Double {
+        switch self {
+        case .ultraHD: 4.5
+        case .hd: 7.0
+        case .balanced: 10.0
+        case .retro: 16.0
         }
     }
 }
@@ -75,7 +166,7 @@ public enum ScalingMode: String, CaseIterable, Equatable, Hashable, Codable, Sen
     }
 }
 
-/// Normalized linear/sRGB color value (0.0...1.0 per channel).
+/// Normalized linear/sRGB/P3 color value (0.0...1.0 per channel).
 public struct RGBColor: Equatable, Hashable, Codable, Sendable {
     public var red: Double
     public var green: Double
@@ -90,17 +181,54 @@ public struct RGBColor: Equatable, Hashable, Codable, Sendable {
     public static let white = RGBColor(red: 1, green: 1, blue: 1)
     public static let black = RGBColor(red: 0, green: 0, blue: 0)
     public static let terminalGreen = RGBColor(red: 0.20, green: 0.95, blue: 0.45)
+    public static let electricCyan = RGBColor(red: 0.08, green: 0.88, blue: 1.0)
+    public static let neonMagenta = RGBColor(red: 1.0, green: 0.22, blue: 0.72)
+    public static let warmAmber = RGBColor(red: 1.0, green: 0.68, blue: 0.16)
+    public static let royalViolet = RGBColor(red: 0.64, green: 0.36, blue: 1.0)
+    public static let coralRed = RGBColor(red: 1.0, green: 0.32, blue: 0.28)
+    public static let iceBlue = RGBColor(red: 0.56, green: 0.84, blue: 1.0)
+
+    /// Creates an RGB color from normalized HSV values (`0...1`).
+    public static func fromHSV(hue: Double, saturation: Double = 0.88, value: Double = 1.0) -> RGBColor {
+        let h = (hue.truncatingRemainder(dividingBy: 1.0) + 1.0).truncatingRemainder(dividingBy: 1.0) * 6.0
+        let s = saturation.clamped(to: 0...1)
+        let v = value.clamped(to: 0...1)
+        let c = v * s
+        let x = c * (1.0 - abs(h.truncatingRemainder(dividingBy: 2.0) - 1.0))
+        let m = v - c
+        let (r, g, b): (Double, Double, Double) = switch Int(h) {
+        case 0: (c, x, 0)
+        case 1: (x, c, 0)
+        case 2: (0, c, x)
+        case 3: (0, x, c)
+        case 4: (x, 0, c)
+        default: (c, 0, x)
+        }
+        return RGBColor(red: r + m, green: g + m, blue: b + m)
+    }
 }
 
-/// User-configurable visual and playback parameters for ASCII rendering.
+/// User-configurable visual and playback parameters for HD 10-bit/16-bit ASCII rendering.
 public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
-    public static let cellWidthRange: ClosedRange<Double> = 4...40
+    /// Cell width in display points (automatically multiplied by `backingScaleFactor` for Retina HD).
+    public static let cellWidthRange: ClosedRange<Double> = 3.0...36.0
     public static let brightnessRange: ClosedRange<Double> = -0.5...0.5
     public static let contrastRange: ClosedRange<Double> = 0.25...3.0
     public static let gammaRange: ClosedRange<Double> = 0.25...3.0
+    public static let saturationRange: ClosedRange<Double> = 0.0...2.5
+    public static let sharpnessRange: ClosedRange<Double> = 0.0...1.5
+    public static let backgroundBleedRange: ClosedRange<Double> = 0.0...0.5
     public static let fpsRange: ClosedRange<Double> = 1...30
     public static let defaultMaxFPS: Double = 30
     public static let lowPowerMaxFPS: Double = 15
+
+    public static let supportedFonts: [(id: String, label: String)] = [
+        ("Menlo-Regular", "Menlo"),
+        ("SFMono-Regular", "SF Mono"),
+        ("Monaco", "Monaco"),
+        ("CourierNewPSMT", "Courier New"),
+        ("AndaleMono", "Andale Mono")
+    ]
 
     public var ramp: CharacterRamp {
         didSet {
@@ -113,6 +241,8 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
         didSet { cellWidth = cellWidth.clamped(to: Self.cellWidthRange) }
     }
     public var colorMode: ColorMode
+    public var colorDepth: ColorDepth
+    public var palette: ColorPalette
     public var scalingMode: ScalingMode
     public var tintColor: RGBColor
     public var backgroundColor: RGBColor
@@ -125,6 +255,16 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
     public var gamma: Double {
         didSet { gamma = gamma.clamped(to: Self.gammaRange) }
     }
+    public var saturation: Double {
+        didSet { saturation = saturation.clamped(to: Self.saturationRange) }
+    }
+    public var sharpness: Double {
+        didSet { sharpness = sharpness.clamped(to: Self.sharpnessRange) }
+    }
+    public var backgroundBleed: Double {
+        didSet { backgroundBleed = backgroundBleed.clamped(to: Self.backgroundBleedRange) }
+    }
+    public var perPixelColor: Bool
     public var maxFPS: Double {
         didSet { maxFPS = maxFPS.clamped(to: Self.fpsRange) }
     }
@@ -132,15 +272,21 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
     public var fontName: String
 
     public init(
-        ramp: CharacterRamp = .standard,
-        cellWidth: Double = 10,
-        colorMode: ColorMode = .tinted,
+        ramp: CharacterRamp = .dense,
+        cellWidth: Double = HDDensityPreset.hd.cellWidthPoints,
+        colorMode: ColorMode = .fullColor,
+        colorDepth: ColorDepth = .tenBit,
+        palette: ColorPalette = .cyberpunk,
         scalingMode: ScalingMode = .fill,
         tintColor: RGBColor = .terminalGreen,
         backgroundColor: RGBColor = .black,
-        brightness: Double = 0,
-        contrast: Double = 1.1,
-        gamma: Double = 1.0,
+        brightness: Double = 0.0,
+        contrast: Double = 1.15,
+        gamma: Double = 1.25,
+        saturation: Double = 1.25,
+        sharpness: Double = 0.50,
+        backgroundBleed: Double = 0.16,
+        perPixelColor: Bool = true,
         maxFPS: Double = defaultMaxFPS,
         pauseOnLowPower: Bool = false,
         fontName: String = "Menlo-Regular"
@@ -152,15 +298,45 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
         }
         self.cellWidth = cellWidth.clamped(to: Self.cellWidthRange)
         self.colorMode = colorMode
+        self.colorDepth = colorDepth
+        self.palette = palette
         self.scalingMode = scalingMode
         self.tintColor = tintColor
         self.backgroundColor = backgroundColor
         self.brightness = brightness.clamped(to: Self.brightnessRange)
         self.contrast = contrast.clamped(to: Self.contrastRange)
         self.gamma = gamma.clamped(to: Self.gammaRange)
+        self.saturation = saturation.clamped(to: Self.saturationRange)
+        self.sharpness = sharpness.clamped(to: Self.sharpnessRange)
+        self.backgroundBleed = backgroundBleed.clamped(to: Self.backgroundBleedRange)
+        self.perPixelColor = perPixelColor
         self.maxFPS = maxFPS.clamped(to: Self.fpsRange)
         self.pauseOnLowPower = pauseOnLowPower
         self.fontName = fontName.isEmpty ? "Menlo-Regular" : fontName
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            ramp: try container.decodeIfPresent(CharacterRamp.self, forKey: .ramp) ?? .dense,
+            cellWidth: try container.decodeIfPresent(Double.self, forKey: .cellWidth) ?? HDDensityPreset.hd.cellWidthPoints,
+            colorMode: try container.decodeIfPresent(ColorMode.self, forKey: .colorMode) ?? .fullColor,
+            colorDepth: try container.decodeIfPresent(ColorDepth.self, forKey: .colorDepth) ?? .tenBit,
+            palette: try container.decodeIfPresent(ColorPalette.self, forKey: .palette) ?? .cyberpunk,
+            scalingMode: try container.decodeIfPresent(ScalingMode.self, forKey: .scalingMode) ?? .fill,
+            tintColor: try container.decodeIfPresent(RGBColor.self, forKey: .tintColor) ?? .terminalGreen,
+            backgroundColor: try container.decodeIfPresent(RGBColor.self, forKey: .backgroundColor) ?? .black,
+            brightness: try container.decodeIfPresent(Double.self, forKey: .brightness) ?? 0.0,
+            contrast: try container.decodeIfPresent(Double.self, forKey: .contrast) ?? 1.15,
+            gamma: try container.decodeIfPresent(Double.self, forKey: .gamma) ?? 1.0,
+            saturation: try container.decodeIfPresent(Double.self, forKey: .saturation) ?? 1.15,
+            sharpness: try container.decodeIfPresent(Double.self, forKey: .sharpness) ?? 0.45,
+            backgroundBleed: try container.decodeIfPresent(Double.self, forKey: .backgroundBleed) ?? 0.08,
+            perPixelColor: try container.decodeIfPresent(Bool.self, forKey: .perPixelColor) ?? true,
+            maxFPS: try container.decodeIfPresent(Double.self, forKey: .maxFPS) ?? Self.defaultMaxFPS,
+            pauseOnLowPower: try container.decodeIfPresent(Bool.self, forKey: .pauseOnLowPower) ?? false,
+            fontName: try container.decodeIfPresent(String.self, forKey: .fontName) ?? "Menlo-Regular"
+        )
     }
 }
 

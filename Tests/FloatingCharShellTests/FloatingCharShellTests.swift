@@ -1,7 +1,10 @@
 import AppKit
 import CoreGraphics
 import FloatingCharCore
+import Foundation
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 @testable import FloatingCharShell
 
 @Suite("FloatingCharShell Tests")
@@ -43,31 +46,92 @@ struct FloatingCharShellTests {
         let screen = CGRect(x: 0, y: 0, width: 1000, height: 1000)
 
         let records: [WindowInfoRecord] = [
-            // Ignored: own process
             WindowInfoRecord(ownerPID: ownPID, layer: 0, alpha: 1.0, bounds: screen),
-            // Ignored: desktop / dock / overlay layer
             WindowInfoRecord(ownerPID: 100, layer: -2147483623, alpha: 1.0, bounds: screen),
-            // Ignored: translucent overlay
             WindowInfoRecord(ownerPID: 101, layer: 0, alpha: 0.4, bounds: screen),
-            // Ignored: tiny utility window
             WindowInfoRecord(ownerPID: 102, layer: 0, alpha: 1.0, bounds: CGRect(x: 0, y: 0, width: 40, height: 40))
         ]
         #expect(OcclusionWindowFilter.occludedDisplayIDs(displayBounds: [1: screen], records: records, ownPID: ownPID).isEmpty)
 
-        // Adding a maximized normal app window occludes display 1.
         var withApp = records
         withApp.append(WindowInfoRecord(ownerPID: 200, layer: 0, alpha: 1.0, bounds: CGRect(x: 0, y: 0, width: 980, height: 1000)))
         let occluded = OcclusionWindowFilter.occludedDisplayIDs(displayBounds: [1: screen], records: withApp, ownPID: ownPID)
         #expect(occluded == [1])
 
-        // Wire into PlaybackGovernor -> pauses animated playback when all displays are occluded.
-        var gov = PlaybackGovernor(inputs: GovernorInputs(
-            mediaKind: .video,
-            connectedDisplayIDs: [1]
-        ))
+        var gov = PlaybackGovernor(inputs: GovernorInputs(mediaKind: .video, connectedDisplayIDs: [1]))
         #expect(gov.decision.shouldAnimate)
         gov.inputs.occludedDisplayIDs = occluded
         #expect(!gov.decision.shouldAnimate)
         #expect(gov.decision.pauseReasons == [.allDisplaysOccluded])
+    }
+
+    @Test("AppSettingsStore round-trips ASCIIVisualConfig and media URL in isolated UserDefaults")
+    func settingsPersistence() throws {
+        let suiteName = "FloatingCharTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = AppSettingsStore(defaults: defaults)
+        var config = ASCIIVisualConfig(
+            ramp: .custom(" .#X"),
+            cellWidth: 14,
+            colorMode: .fullColor,
+            scalingMode: .fit,
+            brightness: 0.2,
+            contrast: 1.5,
+            gamma: 1.2,
+            maxFPS: 24,
+            pauseOnLowPower: true
+        )
+        store.saveConfig(config)
+        #expect(store.loadConfig() == config)
+
+        let tempFile = FileManager.default.temporaryDirectory.appendingPathComponent("fc-\(UUID().uuidString).png")
+        try Data("stub".utf8).write(to: tempFile)
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        store.saveMediaURL(tempFile)
+        let resolved = try #require(store.loadMediaURL())
+        #expect(resolved.url.standardizedFileURL == tempFile.standardizedFileURL)
+
+        config = store.resetConfig()
+        #expect(config == ASCIIVisualConfig())
+        #expect(store.loadConfig() == ASCIIVisualConfig())
+    }
+
+    @Test("WallpaperCoordinator draws static photo once with no active timer and toggles pause state")
+    @MainActor
+    func coordinatorStaticPhotoAndPause() async throws {
+        let suiteName = "FloatingCharCoordTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempPNG = FileManager.default.temporaryDirectory.appendingPathComponent("fc-photo-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: tempPNG) }
+
+        var pixels = [UInt8](repeating: 200, count: 8 * 8 * 4)
+        let space = CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let ctx = try #require(CGContext(data: &pixels, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32, space: space, bitmapInfo: info))
+        let img = try #require(ctx.makeImage())
+        let dest = try #require(CGImageDestinationCreateWithURL(tempPNG as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, img, nil)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let coordinator = WallpaperCoordinator(settingsStore: AppSettingsStore(defaults: defaults), attachDesktopWindows: false)
+        await coordinator.loadMedia(from: tempPNG, persistSelection: true)
+
+        #expect(coordinator.currentMediaKind == .photo)
+        #expect(coordinator.drawCount == 1)
+        #expect(!coordinator.hasActivePlaybackTimer)
+        #expect(!coordinator.decision.shouldAnimate)
+
+        coordinator.toggleUserPause()
+        #expect(coordinator.isUserPaused)
+        #expect(coordinator.decision.pauseReasons == [.userPaused])
+
+        coordinator.toggleUserPause()
+        #expect(!coordinator.isUserPaused)
+        coordinator.shutdown()
     }
 }

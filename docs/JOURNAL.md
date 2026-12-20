@@ -16,18 +16,19 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ## Core Goals & Milestones
 
 - [x] **Repository Foundation**: Git hygiene (`.gitignore`), agent rules (`AGENTS.md`), and shared documentation/journal workflow (`docs/`).
-- [ ] **Project Scaffold & Test Harness**: Initialize the macOS app / Swift package structure with a fast, automated test suite.
-- [ ] **ASCII Conversion Engine**: Pure, tested luminance/color sampling, cell aspect-ratio scaling, and configurable character ramps.
-- [ ] **Media Decoding Pipeline**: Support static photos, animated GIFs (frame delays/looping), and video streams with graceful error handling.
-- [ ] **macOS Desktop Wallpaper Renderer**: Render live ASCII output at the desktop background window level across displays and Spaces with low CPU/GPU overhead.
-- [ ] **Power & Visibility Throttling**: Reuse frame buffers, cap FPS, and pause rendering on display sleep, screen lock, or full desktop occlusion.
-- [ ] **App Shell & Controls**: Menu bar control / preferences UI to pick media sources, adjust character density/style, and toggle playback.
+- [x] **Project Scaffold & Test Harness**: Initialize the macOS app / Swift package structure with a fast, automated test suite.
+- [x] **ASCII Conversion Engine**: Pure, tested luminance/color sampling, cell aspect-ratio scaling, and configurable character ramps.
+- [x] **Media Decoding Pipeline**: Support static photos, animated GIFs (frame delays/looping), and video streams with graceful error handling.
+- [x] **macOS Desktop Wallpaper Renderer**: Render live ASCII output at the desktop background window level across displays and Spaces with low CPU/GPU overhead.
+- [x] **Power & Visibility Throttling**: Reuse frame buffers, cap FPS, and pause rendering on display sleep, screen lock, or full desktop occlusion.
+- [x] **App Shell & Controls**: Menu bar control / preferences UI to pick media sources, adjust character density/style, and toggle playback.
 
 ---
 
 ## Current Focus
 
-- Initialize the macOS project structure and test target, then implement and unit-test the core ASCII conversion engine.
+- **v1.0 MVP Complete**: All 4 SwiftPM modules, `FloatingCharApp` menu-bar shell, and 20 automated tests are green and promoted to `main`.
+- Next candidates (Post-v1 roadmap): per-display independent media, Launch at Login (`SMAppService`), preset library & custom font picker, drag-and-drop playlists, and notarized `.dmg` / Homebrew distribution.
 
 ---
 
@@ -43,6 +44,17 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-20 — v1.0 MVP Built, Tested & Promoted to `main`
+- **Completed**:
+  - **Phase 1 (`feature/core-engine`)**: Scaffolded `Package.swift` (Swift 6, macOS 14+) and implemented `FloatingCharCore` (`CharacterRamp`, `ASCIIVisualConfig`, `ASCIIGridCalculator`, `GIFTiming`, `PlaybackGovernor`, `OcclusionCalculator`).
+  - **Phase 2 (`feature/metal-renderer`)**: Implemented `FloatingCharRenderer` (`ASCIIShader.metal`, `ASCIIUniforms`, `GlyphAtlasBuilder`, `ASCIIRenderer`) with headless offscreen GPU tests.
+  - **Phase 3 (`feature/media-pipeline`)**: Implemented `FloatingCharMedia` (`MediaError`, `MediaSourceDetector`, `StaticPhotoLoader`, `StreamingGIFDecoder`, zero-copy `VideoFrameProvider`) with generated PNG/GIF/MOV integration tests.
+  - **Phases 4 & 5 (`feature/desktop-and-governor`)**: Implemented `ScreenWindowSpec`, `DesktopWindowController`, `OcclusionWindowFilter`, and `SystemMonitor` (sleep/lock/Low Power/1 Hz occlusion).
+  - **Phase 6 (`feature/menubar-ui`)**: Implemented `AppSettingsStore`, `WallpaperCoordinator`, `MenuBarView`, and `FloatingCharApp` (`MenuBarExtra` `.accessory` agent).
+  - Verified full `swift build && swift test` (**20/20 tests passing**, zero warnings), updated `AGENTS.md` with build/run/test commands and layout, and promoted `dev` → `main`.
+- **Next**:
+  - Smoke-test visually on desktop with real photos, GIFs, and videos, then consider Post-v1 enhancements.
 
 ### 2026-12-20 — Feature List, Architecture Diagram & Build Roadmap
 - **Completed**:

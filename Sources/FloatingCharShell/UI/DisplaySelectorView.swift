@@ -1,8 +1,10 @@
 import FloatingCharCore
 import SwiftUI
 
-/// System Settings → Displays–inspired selector supporting Automatic all-display mirroring
-/// and Manual per-display selection keyed by stable hardware UUIDs.
+/// System Settings → Displays–inspired selector supporting:
+/// - **Automatic / Manual** display ON/OFF toggles (unselected screens reveal native wallpaper)
+/// - **Mirror / Span (Overlap) / Per Display** multi-display wallpaper modes
+/// - Independent media picker per display in `Per Display` mode
 struct DisplaySelectorView: View {
     @ObservedObject var coordinator: WallpaperCoordinator
 
@@ -10,7 +12,7 @@ struct DisplaySelectorView: View {
         VStack(alignment: .leading, spacing: 12) {
             InsetGroupCard {
                 HStack {
-                    SectionHeaderLabel(title: "Display Mode", systemImage: "display.2")
+                    SectionHeaderLabel(title: "Multi-Display Layout", systemImage: "rectangle.split.2x1")
                     Spacer()
                     AppleStatusPill(
                         text: summaryBadgeText,
@@ -18,18 +20,30 @@ struct DisplaySelectorView: View {
                     )
                 }
 
-                Picker("Display Mode", selection: modeBinding) {
-                    ForEach(DisplaySelectionMode.allCases, id: \.self) { mode in
+                Picker("Wallpaper Layout", selection: wallpaperModeBinding) {
+                    ForEach(MultiDisplayWallpaperMode.allCases, id: \.self) { mode in
                         Text(mode.displayName).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
 
-                Text(modeDescription)
+                Text(coordinator.displaySelection.wallpaperMode.descriptionText)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            InsetGroupCard {
+                SectionHeaderLabel(title: "Display Power", systemImage: "display.2")
+
+                Picker("Display Mode", selection: selectionModeBinding) {
+                    ForEach(DisplaySelectionMode.allCases, id: \.self) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
 
                 if coordinator.displaySelection.mode == .manual && !coordinator.connectedDisplays.isEmpty {
                     HStack(spacing: 8) {
@@ -53,7 +67,7 @@ struct DisplaySelectorView: View {
                     HStack {
                         SectionHeaderLabel(title: "Arrangement", systemImage: "rectangle.3.group")
                         Spacer()
-                        Text("Click a screen to toggle")
+                        Text("Click a screen to turn ON/OFF")
                             .font(.system(size: 10))
                             .foregroundStyle(.tertiary)
                     }
@@ -86,30 +100,22 @@ struct DisplaySelectorView: View {
         }
     }
 
-    private var activeCount: Int {
-        coordinator.activeDisplayCount
-    }
-
-    private var totalCount: Int {
-        coordinator.connectedDisplays.count
-    }
+    private var activeCount: Int { coordinator.activeDisplayCount }
+    private var totalCount: Int { coordinator.connectedDisplays.count }
 
     private var summaryBadgeText: String {
         if totalCount == 0 { return "None" }
-        if activeCount == 0 { return "0 of \(totalCount)" }
         return "\(activeCount) of \(totalCount) Active"
     }
 
-    private var modeDescription: String {
-        switch coordinator.displaySelection.mode {
-        case .automatic:
-            "Automatically mirrors the live ASCII wallpaper across all connected displays, including newly plugged-in monitors."
-        case .manual:
-            "Renders only on the displays you select below. Unselected screens reveal your native macOS wallpaper at 0% GPU cost."
-        }
+    private var wallpaperModeBinding: Binding<MultiDisplayWallpaperMode> {
+        Binding(
+            get: { coordinator.displaySelection.wallpaperMode },
+            set: { coordinator.setWallpaperMode($0) }
+        )
     }
 
-    private var modeBinding: Binding<DisplaySelectionMode> {
+    private var selectionModeBinding: Binding<DisplaySelectionMode> {
         Binding(
             get: { coordinator.displaySelection.mode },
             set: { coordinator.setDisplaySelectionMode($0) }
@@ -127,26 +133,40 @@ struct DisplaySelectorView: View {
                 ForEach(displays) { display in
                     let rect = layout.rects[display.uuid] ?? .zero
                     let enabled = coordinator.displaySelection.isDisplayEnabled(display.uuid)
-                    arrangementBezel(display: display, rect: rect, enabled: enabled)
+                    arrangementBezel(display: display, rect: rect, enabled: enabled, unionRect: layout.drawBounds)
                 }
             }
         }
     }
 
-    private func arrangementBezel(display: DisplayDescriptor, rect: CGRect, enabled: Bool) -> some View {
+    private func arrangementBezel(
+        display: DisplayDescriptor,
+        rect: CGRect,
+        enabled: Bool,
+        unionRect: CGRect
+    ) -> some View {
+        let isSpan = coordinator.displaySelection.wallpaperMode == .span
         let borderColor: Color = enabled ? Color.accentColor : Color.primary.opacity(0.18)
-        let fillColors: [Color] = enabled
-            ? [Color.accentColor.opacity(0.32), Color.indigo.opacity(0.28)]
-            : [Color.secondary.opacity(0.12), Color.secondary.opacity(0.08)]
+
+        let fillView: LinearGradient = {
+            if !enabled {
+                return LinearGradient(colors: [Color.secondary.opacity(0.10), Color.secondary.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+            if isSpan && unionRect.width > 0 {
+                // Continuous visual gradient hinting that one wallpaper spans seamlessly across monitors.
+                let startU = UnitPoint(x: (rect.minX - unionRect.minX) / unionRect.width, y: 0.2)
+                let endU = UnitPoint(x: (rect.maxX - unionRect.minX) / unionRect.width, y: 0.8)
+                return LinearGradient(colors: [Color.indigo.opacity(0.45), Color.cyan.opacity(0.38), Color.pink.opacity(0.38)], startPoint: startU, endPoint: endU)
+            }
+            return LinearGradient(colors: [Color.accentColor.opacity(0.32), Color.indigo.opacity(0.28)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }()
 
         return Button {
             coordinator.toggleDisplay(display.uuid)
         } label: {
             ZStack(alignment: .topTrailing) {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(
-                        LinearGradient(colors: fillColors, startPoint: .topLeading, endPoint: .bottomTrailing)
-                    )
+                    .fill(fillView)
                     .overlay(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .strokeBorder(borderColor, lineWidth: enabled ? 1.75 : 1.0)
@@ -173,42 +193,42 @@ struct DisplaySelectorView: View {
         .buttonStyle(.plain)
         .frame(width: max(46, rect.width), height: max(34, rect.height))
         .position(x: rect.midX, y: rect.midY)
-        .help(enabled ? "Disable ASCII on \(display.name)" : "Enable ASCII on \(display.name)")
+        .help(enabled ? "Turn off ASCII on \(display.name)" : "Turn on ASCII on \(display.name)")
     }
 
     private func displayRow(_ display: DisplayDescriptor) -> some View {
         let isEnabled = coordinator.displaySelection.isDisplayEnabled(display.uuid)
         let iconName = display.name.localizedCaseInsensitiveContains("built-in") ? "laptopcomputer" : "display"
+        let assignedURL = coordinator.assignedMediaURL(for: display.uuid)
+        let showPerDisplayPicker = coordinator.displaySelection.wallpaperMode == .separate
 
-        return HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isEnabled ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.12))
-                    .frame(width: 28, height: 28)
-                Image(systemName: iconName)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(isEnabled ? Color.accentColor : Color.secondary)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(display.name)
-                        .font(.system(size: 12, weight: .medium))
-                        .lineLimit(1)
-                    if display.isMain {
-                        AppleStatusPill(text: "Main", tint: .secondary)
-                    }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isEnabled ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.12))
+                        .frame(width: 28, height: 28)
+                    Image(systemName: iconName)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(isEnabled ? Color.accentColor : Color.secondary)
                 }
-                Text(display.resolutionText)
-                    .font(.system(size: 10.5).monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
 
-            Spacer()
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(display.name)
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
+                        if display.isMain {
+                            AppleStatusPill(text: "Main", tint: .secondary)
+                        }
+                    }
+                    Text(display.resolutionText)
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
 
-            if coordinator.displaySelection.mode == .automatic {
-                AppleStatusPill(text: "Auto", tint: .green)
-            } else {
+                Spacer()
+
                 Toggle("", isOn: Binding(
                     get: { isEnabled },
                     set: { _ in coordinator.toggleDisplay(display.uuid) }
@@ -216,6 +236,29 @@ struct DisplaySelectorView: View {
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .controlSize(.small)
+                .help("Turn ASCII wallpaper on or off for \(display.name)")
+            }
+
+            if showPerDisplayPicker {
+                HStack(spacing: 6) {
+                    Text(assignedURL?.lastPathComponent ?? "Using shared wallpaper")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(assignedURL == nil ? Color.secondary : Color.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.leading, 38)
+                    Spacer()
+                    if assignedURL != nil {
+                        Button("Reset") {
+                            coordinator.clearMediaForDisplay(display.uuid)
+                        }
+                        .controlSize(.mini)
+                    }
+                    Button("Choose…") {
+                        coordinator.pickMediaForDisplay(display.uuid)
+                    }
+                    .controlSize(.mini)
+                }
             }
         }
         .padding(.horizontal, 4)
@@ -230,8 +273,8 @@ struct DisplaySelectorView: View {
     private func computeCanvasLayout(
         displays: [DisplayDescriptor],
         canvasSize: CGSize
-    ) -> (rects: [String: CGRect], bounds: CGRect) {
-        let union = displays.dropFirst().reduce(displays[0].frame) { $0.union($1.frame) }
+    ) -> (rects: [String: CGRect], drawBounds: CGRect) {
+        let union = DisplaySpanLayout.unionFrame(of: displays)
         let padding: CGFloat = 14
         let availW = max(1, canvasSize.width - padding * 2)
         let availH = max(1, canvasSize.height - padding * 2)
@@ -245,12 +288,11 @@ struct DisplaySelectorView: View {
         for display in displays {
             let f = display.frame
             let x = originX + (f.minX - union.minX) * scale
-            // Flip Y from AppKit bottom-left origin to SwiftUI top-left origin.
             let y = originY + (union.maxY - f.maxY) * scale
             let rect = CGRect(x: x, y: y, width: f.width * scale, height: f.height * scale)
                 .insetBy(dx: 2, dy: 2)
             result[display.uuid] = rect
         }
-        return (result, union)
+        return (result, CGRect(x: originX, y: originY, width: drawW, height: drawH))
     }
 }

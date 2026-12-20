@@ -27,8 +27,8 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.2 Multi-Display & Apple HIG Redesign Complete**: Automatic all-display mirroring and manual selective multi-display targeting (keyed by stable hardware UUID via `CGDisplayCreateUUIDFromDisplayID`), System Settings–inspired display arrangement canvas, tabbed Apple macOS Sonoma/Sequoia popover & translucent vibrant Inspector window with Keep-on-Top pin toggle, and default-drift `Codable` fix. **30/30 tests passing.**
-- Next candidates (Post-v1 roadmap): per-display independent media/styles, `.app` bundle packaging & Launch at Login (`SMAppService`), drag-and-drop playlists, and background color controls.
+- **v1.3.0 Pro Multi-Display, 120 Hz & Settings Complete**: Zero-gap instant video replay (`AVPlayer` + zero-tolerance seek + manual Replay), non-clobbering visual presets, exact-saving Resolution & Density presets, calibrated brighter `0.00` baseline (`-1.0...1.5` brightness), multi-display **Mirror / Span (Overlap) / Per Display** independent wallpapers (with ON/OFF toggles), **120 Hz ProMotion** `CADisplayLink` frame driver, new **Settings** tab with live CPU/RAM/GPU/FPS telemetry & version number, and custom **Floating-Char** vector logo replacing `"Abc"`. **36/36 tests passing.**
+- Next candidates (Post-v1 roadmap): `.app` bundle packaging & Launch at Login (`SMAppService`), drag-and-drop playlists, background color controls, and notarized `.dmg` / Homebrew distribution.
 
 ---
 
@@ -44,6 +44,16 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-21 — v1.3.0 Instant Replay, Multi-Display Span/Per-Display, 120 Hz, Settings & Logo
+- **Completed** (`feature/v1.3-pro-display-120hz-settings`):
+  - **Instant Video Replay (`VideoFrameProvider`)**: Replaced `AVQueuePlayer` + `AVPlayerLooper` with a single `AVPlayer` + `AVPlayerItem` permanently owning `AVPlayerItemVideoOutput`, trimmed `forwardPlaybackEndTime` to video track duration, added zero-tolerance `didPlayToEndTime` + proactive near-end seeking, `loopCount`, and a manual `↺` Replay button.
+  - **Non-Clobbering Presets & Density Persistence (`WallpaperCoordinator`, `StyleControlsView`)**: Visual Presets now update only color mode/palette (preserving all Fine-Tune sliders and `cellWidth`) and flush immediately. Replaced nearest-match density picker with explicit buttons calling `setCellWidthPreset(...)` with exact active highlighting and instant persistence.
+  - **Multi-Display Mirror / Span / Per Display (`DisplaySelection`, `ASCIIShader.metal`, `DesktopWindowController`, `DisplaySelectorView`)**: Added `MultiDisplayWallpaperMode` (`mirror`, `span`, `separate`), `ViewportRegion` + `DisplaySpanLayout` UV slicing, 112-byte `ASCIIUniforms`, independent per-display `MediaSession`s persisted via `AppSettingsStore`, while retaining per-display ON/OFF toggles.
+  - **Brighter `0.00` Calibration**: Added perceptual midtone lift curve (`pow(luma, 0.60)`), stronger stroke brightness compensation, exposure gain across all modes, and widened `brightnessRange` to `-1.0...1.5`.
+  - **120 Hz ProMotion & Settings Telemetry (`PerformanceMonitor`, `SettingsAndDiagnosticsView`)**: Upgraded `fpsRange` to `1...120` (default `60 Hz`) driven by `NSScreen.displayLink` (`CAFrameRateRange`), added live on-demand Mach `task_info` CPU/RAM + Metal GPU ms/FPS telemetry, `AppVersion` (`1.3.0 (2026.12.21)`), and reset actions in a new **Settings** tab.
+  - **Custom Brand Logo (`BrandLogo`)**: Replaced `"Abc"` menu bar icon with a crisp `18×18pt` monochrome template vector display-and-glyphs icon, plus a high-res squircle app icon and SwiftUI header/About emblem.
+  - **Tests**: Added 6 new tests across Core, Renderer, Media, and Shell (span UV math & GPU split-texture test, brightness calibration, fast video loop replay, non-clobbering presets & density persistence, per-display media persistence, telemetry & template logo). **36/36 tests passing.**
 
 ### 2026-12-20 — Automatic & Manual Multi-Display + Apple HIG UI Redesign
 - **Completed** (`feature/multi-display-and-apple-ui`):

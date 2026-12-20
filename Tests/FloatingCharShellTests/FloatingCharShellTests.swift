@@ -331,4 +331,117 @@ struct FloatingCharShellTests {
         #expect(store.loadDisplaySelection().mode == .automatic)
         coordinator.shutdown()
     }
+
+    @Test("Visual presets preserve Fine-Tune & cellWidth, and density presets persist immediately")
+    @MainActor
+    func presetsPreserveFineTuneAndDensityPersists() throws {
+        let suiteName = "FloatingCharPresetKeep-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = AppSettingsStore(defaults: defaults)
+        let coordinator = WallpaperCoordinator(settingsStore: store, attachDesktopWindows: false)
+
+        // Customize Fine-Tune + cellWidth
+        coordinator.config.cellWidth = 14.5
+        coordinator.config.brightness = 0.8
+        coordinator.config.contrast = 1.7
+        coordinator.config.gamma = 1.5
+        coordinator.config.sharpness = 1.1
+        coordinator.config.saturation = 1.6
+        coordinator.config.backgroundBleed = 0.25
+        coordinator.config.ramp = .blocks
+        coordinator.config.fontName = "Monaco"
+        coordinator.config.scalingMode = .fit
+
+        // Switch presets -> MUST preserve all Fine-Tune & cellWidth settings!
+        coordinator.applyPreset(.cyberpunk)
+        #expect(coordinator.config.colorMode == .palette)
+        #expect(coordinator.config.palette == .cyberpunk)
+        #expect(coordinator.config.cellWidth == 14.5)
+        #expect(coordinator.config.brightness == 0.8)
+        #expect(coordinator.config.contrast == 1.7)
+        #expect(coordinator.config.gamma == 1.5)
+        #expect(coordinator.config.sharpness == 1.1)
+        #expect(coordinator.config.saturation == 1.6)
+        #expect(coordinator.config.backgroundBleed == 0.25)
+        #expect(coordinator.config.ramp == .blocks)
+        #expect(coordinator.config.fontName == "Monaco")
+        #expect(coordinator.config.scalingMode == .fit)
+
+        // Immediately persisted without waiting for debounce!
+        #expect(store.loadConfig().palette == .cyberpunk)
+        #expect(store.loadConfig().brightness == 0.8)
+
+        // Density preset explicitly updates & persists immediately!
+        coordinator.setCellWidthPreset(.ultraHD)
+        #expect(coordinator.config.cellWidth == HDDensityPreset.ultraHD.cellWidthPoints)
+        #expect(store.loadConfig().cellWidth == HDDensityPreset.ultraHD.cellWidthPoints)
+
+        coordinator.config.cellWidth = 8.4
+        coordinator.setCellWidthPreset(.hd)
+        #expect(coordinator.config.cellWidth == HDDensityPreset.hd.cellWidthPoints)
+        #expect(store.loadConfig().cellWidth == HDDensityPreset.hd.cellWidthPoints)
+
+        coordinator.shutdown()
+    }
+
+    @Test("Per-display separate wallpaper assignments persist and load independently")
+    @MainActor
+    func perDisplayMediaAssignments() async throws {
+        let suiteName = "FloatingCharPerDisp-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fc-perdisp-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let p1 = dir.appendingPathComponent("left.png")
+        let p2 = dir.appendingPathComponent("right.png")
+        for url in [p1, p2] {
+            var pixels = [UInt8](repeating: 180, count: 8 * 8 * 4)
+            let space = CGColorSpaceCreateDeviceRGB()
+            let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            let ctx = try #require(CGContext(data: &pixels, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32, space: space, bitmapInfo: info))
+            let img = try #require(ctx.makeImage())
+            let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, img, nil)
+            #expect(CGImageDestinationFinalize(dest))
+        }
+
+        let store = AppSettingsStore(defaults: defaults)
+        let coordinator = WallpaperCoordinator(settingsStore: store, attachDesktopWindows: false)
+        coordinator.setWallpaperMode(.separate)
+        await coordinator.loadMedia(from: p1, forDisplayUUID: "uuid-left", persistSelection: true)
+        await coordinator.loadMedia(from: p2, forDisplayUUID: "uuid-right", persistSelection: true)
+
+        #expect(coordinator.assignedMediaURL(for: "uuid-left")?.lastPathComponent == "left.png")
+        #expect(coordinator.assignedMediaURL(for: "uuid-right")?.lastPathComponent == "right.png")
+
+        let persisted = store.loadPerDisplayMediaURLs()
+        #expect(persisted["uuid-left"]?.url.lastPathComponent == "left.png")
+        #expect(persisted["uuid-right"]?.url.lastPathComponent == "right.png")
+
+        coordinator.clearMediaForDisplay("uuid-left")
+        #expect(coordinator.assignedMediaURL(for: "uuid-left") == nil)
+        #expect(store.loadPerDisplayMediaURLs()["uuid-left"] == nil)
+        coordinator.shutdown()
+    }
+
+    @Test("PerformanceMonitor samples valid memory/CPU and BrandLogo generates template icon")
+    @MainActor
+    func performanceTelemetryAndBrandLogo() {
+        let monitor = PerformanceMonitor()
+        monitor.sampleOnce()
+        #expect(monitor.memoryMB > 0)
+        #expect(monitor.cpuPercent >= 0)
+
+        let icon = BrandLogo.menuBarIcon
+        #expect(icon.isTemplate == true)
+        #expect(icon.size.width == 18 && icon.size.height == 18)
+
+        let appIcon = BrandLogo.appIconImage(size: 128)
+        #expect(appIcon.size.width == 128 && appIcon.size.height == 128)
+    }
 }

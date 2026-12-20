@@ -79,9 +79,9 @@ struct FloatingCharRendererTests {
         return (sumR / n, sumG / n, sumB / n)
     }
 
-    @Test("ASCIIUniforms stride matches Metal struct layout (96 bytes)")
+    @Test("ASCIIUniforms stride matches Metal struct layout (112 bytes)")
     func uniformsLayout() {
-        #expect(MemoryLayout<ASCIIUniforms>.stride == 96)
+        #expect(MemoryLayout<ASCIIUniforms>.stride == 112)
         #expect(MemoryLayout<ASCIIUniforms>.alignment == 16)
     }
 
@@ -163,5 +163,59 @@ struct FloatingCharRendererTests {
         #expect(fitBytes[edgeOffset] == 0)
         #expect(fitBytes[edgeOffset + 1] == 0)
         #expect(fitBytes[edgeOffset + 2] == 0)
+    }
+
+    @Test("Span viewportRegion slices left/right displays cleanly and brightness 0.0 stays bright")
+    func spanViewportAndBrightnessCalibration() throws {
+        let renderer = try ASCIIRenderer()
+        let device = renderer.device
+
+        // Build left-half RED / right-half BLUE split texture (32x16).
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 32, height: 16, mipmapped: false)
+        desc.usage = [.shaderRead]
+        desc.storageMode = .shared
+        let split = try #require(device.makeTexture(descriptor: desc))
+        var pixels = [UInt8](repeating: 255, count: 32 * 16 * 4)
+        for y in 0..<16 {
+            for x in 0..<32 {
+                let i = (y * 32 + x) * 4
+                pixels[i] = x < 16 ? 255 : 0      // R
+                pixels[i + 1] = 20                // G
+                pixels[i + 2] = x < 16 ? 0 : 255  // B
+                pixels[i + 3] = 255               // A
+            }
+        }
+        split.replace(region: MTLRegionMake2D(0, 0, 32, 16), mipmapLevel: 0, withBytes: pixels, bytesPerRow: 32 * 4)
+
+        let cfg = ASCIIVisualConfig(ramp: .blocks, cellWidth: 8, colorMode: .fullColor, colorDepth: .eightBit, brightness: 0.0, sharpness: 0, backgroundBleed: 0)
+        let unionSize = CGSize(width: 240, height: 80)
+
+        let leftOut = try renderer.renderOffscreen(
+            sourceTexture: split,
+            outputSize: CGSize(width: 120, height: 80),
+            viewportRegion: ViewportRegion(offsetU: 0, offsetV: 0, scaleU: 0.5, scaleV: 1.0),
+            framingViewportSize: unionSize,
+            config: cfg
+        )
+        let rightOut = try renderer.renderOffscreen(
+            sourceTexture: split,
+            outputSize: CGSize(width: 120, height: 80),
+            viewportRegion: ViewportRegion(offsetU: 0.5, offsetV: 0, scaleU: 0.5, scaleV: 1.0),
+            framingViewportSize: unionSize,
+            config: cfg
+        )
+        let leftAvg = averageRGB(readBGRA(leftOut))
+        let rightAvg = averageRGB(readBGRA(rightOut))
+        #expect(leftAvg.r > leftAvg.b * 2.0)
+        #expect(rightAvg.b > rightAvg.r * 2.0)
+
+        // Midtone gray at brightness=0.0 renders bright, while brightness=1.2 renders even brighter.
+        let gray = try makeSolidTexture(device: device, width: 16, height: 16, r: 70, g: 70, b: 70)
+        let baseAvg = averageRGB(readBGRA(try renderer.renderOffscreen(sourceTexture: gray, outputSize: CGSize(width: 120, height: 80), config: cfg)))
+        var brighterCfg = cfg
+        brighterCfg.brightness = 1.2
+        let boostAvg = averageRGB(readBGRA(try renderer.renderOffscreen(sourceTexture: gray, outputSize: CGSize(width: 120, height: 80), config: brighterCfg)))
+        #expect(baseAvg.r > 80)
+        #expect(boostAvg.r > baseAvg.r)
     }
 }

@@ -100,6 +100,8 @@ public final class ASCIIRenderer {
     }
 
     /// Encodes a single-pass HD ASCII draw using Retina-aware `backingScaleFactor`.
+    /// Pass `viewportRegion` and `framingViewportSize` in `.span` mode so each monitor
+    /// renders its exact slice of the combined multi-display canvas.
     public func render(
         sourceTexture: MTLTexture,
         renderPassDescriptor: MTLRenderPassDescriptor,
@@ -107,13 +109,15 @@ public final class ASCIIRenderer {
         viewportSize: CGSize,
         backingScaleFactor: CGFloat = 2.0,
         outputPixelFormat: MTLPixelFormat = .bgr10a2Unorm,
+        viewportRegion: ViewportRegion = .full,
+        framingViewportSize: CGSize? = nil,
         config: ASCIIVisualConfig,
         waitUntilCompleted: Bool = false,
-        completion: (@Sendable () -> Void)? = nil
+        completion: (@Sendable (Double) -> Void)? = nil
     ) throws {
         guard let commandBuffer = commandQueue.makeCommandBuffer(),
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
-            completion?()
+            completion?(0)
             throw RendererError.commandBufferFailed
         }
 
@@ -135,7 +139,7 @@ public final class ASCIIRenderer {
         let sourceSize = CGSize(width: sourceTexture.width, height: sourceTexture.height)
         let uvTransform = ASCIIGridCalculator.uvTransform(
             sourceSize: sourceSize,
-            viewportSize: metrics.viewportSize,
+            viewportSize: framingViewportSize ?? metrics.viewportSize,
             mode: config.scalingMode
         )
 
@@ -143,6 +147,7 @@ public final class ASCIIRenderer {
             viewportSize: metrics.viewportSize,
             cellSize: effectiveCellSize,
             uvTransform: uvTransform,
+            viewportRegion: viewportRegion,
             glyphCount: atlas.glyphCount,
             config: config
         )
@@ -157,7 +162,12 @@ public final class ASCIIRenderer {
         encoder.endEncoding()
 
         if let completion {
-            commandBuffer.addCompletedHandler { _ in completion() }
+            commandBuffer.addCompletedHandler { cb in
+                let ms = (cb.gpuEndTime > cb.gpuStartTime && cb.gpuStartTime >= 0)
+                    ? (cb.gpuEndTime - cb.gpuStartTime) * 1000.0
+                    : 0
+                completion(ms)
+            }
         }
         if let drawable {
             commandBuffer.present(drawable)
@@ -178,6 +188,8 @@ public final class ASCIIRenderer {
         outputSize: CGSize,
         backingScaleFactor: CGFloat = 1.0,
         pixelFormat: MTLPixelFormat? = nil,
+        viewportRegion: ViewportRegion = .full,
+        framingViewportSize: CGSize? = nil,
         config: ASCIIVisualConfig
     ) throws -> MTLTexture {
         let width = max(1, Int(outputSize.width.rounded()))
@@ -215,6 +227,8 @@ public final class ASCIIRenderer {
             viewportSize: CGSize(width: width, height: height),
             backingScaleFactor: backingScaleFactor,
             outputPixelFormat: targetFormat,
+            viewportRegion: viewportRegion,
+            framingViewportSize: framingViewportSize,
             config: config,
             waitUntilCompleted: true
         )

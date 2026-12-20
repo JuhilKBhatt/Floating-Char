@@ -1,12 +1,15 @@
 import FloatingCharCore
 import Foundation
 
-/// Persists `ASCIIVisualConfig` and the selected media URL (via security-scoped bookmark) in `UserDefaults`.
+/// Persists `ASCIIVisualConfig`, multi-display selection/mode, and primary + per-display
+/// media URLs (via security-scoped bookmarks with path fallback) in `UserDefaults`.
 public final class AppSettingsStore {
     private static let configKey = "floatingChar.visualConfig"
     private static let displaySelectionKey = "floatingChar.displaySelection"
     private static let bookmarkKey = "floatingChar.mediaBookmark"
     private static let pathFallbackKey = "floatingChar.mediaPathFallback"
+    private static let perDisplayBookmarksKey = "floatingChar.perDisplayMediaBookmarks"
+    private static let perDisplayPathsKey = "floatingChar.perDisplayMediaPaths"
 
     private let defaults: UserDefaults
     private let encoder = JSONEncoder()
@@ -54,7 +57,8 @@ public final class AppSettingsStore {
         return fresh
     }
 
-    /// Saves a security-scoped bookmark for `url` when possible, with a path fallback for non-sandboxed runs.
+    // MARK: - Primary Media URL
+
     public func saveMediaURL(_ url: URL?) {
         guard let url else {
             defaults.removeObject(forKey: Self.bookmarkKey)
@@ -75,21 +79,12 @@ public final class AppSettingsStore {
         }
     }
 
-    /// Resolves the saved media URL and returns whether the caller owns a security-scoped access token.
     public func loadMediaURL() -> (url: URL, isSecurityScoped: Bool)? {
-        if let bookmark = defaults.data(forKey: Self.bookmarkKey) {
-            var isStale = false
-            if let resolved = try? URL(
-                resolvingBookmarkData: bookmark,
-                options: [.withSecurityScope],
-                relativeTo: nil,
-                bookmarkDataIsStale: &isStale
-            ) {
-                if isStale {
-                    saveMediaURL(resolved)
-                }
-                return (resolved, true)
-            }
+        if let bookmark = defaults.data(forKey: Self.bookmarkKey),
+           let resolved = resolveBookmark(bookmark, onStale: { [weak self] url in
+               self?.saveMediaURL(url)
+           }) {
+            return (resolved, true)
         }
 
         if let path = defaults.string(forKey: Self.pathFallbackKey),
@@ -98,5 +93,78 @@ public final class AppSettingsStore {
         }
 
         return nil
+    }
+
+    // MARK: - Per-Display Media URLs
+
+    public func savePerDisplayMediaURL(_ url: URL?, forDisplayUUID uuid: String) {
+        var bookmarks = defaults.dictionary(forKey: Self.perDisplayBookmarksKey) as? [String: Data] ?? [:]
+        var paths = defaults.dictionary(forKey: Self.perDisplayPathsKey) as? [String: String] ?? [:]
+
+        guard let url else {
+            bookmarks.removeValue(forKey: uuid)
+            paths.removeValue(forKey: uuid)
+            defaults.set(bookmarks, forKey: Self.perDisplayBookmarksKey)
+            defaults.set(paths, forKey: Self.perDisplayPathsKey)
+            return
+        }
+
+        if let bookmark = try? url.bookmarkData(
+            options: [.withSecurityScope],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) {
+            bookmarks[uuid] = bookmark
+            paths.removeValue(forKey: uuid)
+        } else {
+            bookmarks.removeValue(forKey: uuid)
+            paths[uuid] = url.path
+        }
+
+        defaults.set(bookmarks, forKey: Self.perDisplayBookmarksKey)
+        defaults.set(paths, forKey: Self.perDisplayPathsKey)
+    }
+
+    public func loadPerDisplayMediaURLs() -> [String: (url: URL, isSecurityScoped: Bool)] {
+        let bookmarks = defaults.dictionary(forKey: Self.perDisplayBookmarksKey) as? [String: Data] ?? [:]
+        let paths = defaults.dictionary(forKey: Self.perDisplayPathsKey) as? [String: String] ?? [:]
+        var result: [String: (url: URL, isSecurityScoped: Bool)] = [:]
+
+        for (uuid, data) in bookmarks {
+            if let resolved = resolveBookmark(data, onStale: { [weak self] url in
+                self?.savePerDisplayMediaURL(url, forDisplayUUID: uuid)
+            }) {
+                result[uuid] = (resolved, true)
+            }
+        }
+
+        for (uuid, path) in paths where result[uuid] == nil {
+            if FileManager.default.fileExists(atPath: path) {
+                result[uuid] = (URL(fileURLWithPath: path), false)
+            }
+        }
+
+        return result
+    }
+
+    public func clearAllPerDisplayMediaURLs() {
+        defaults.removeObject(forKey: Self.perDisplayBookmarksKey)
+        defaults.removeObject(forKey: Self.perDisplayPathsKey)
+    }
+
+    private func resolveBookmark(_ data: Data, onStale: (URL) -> Void) -> URL? {
+        var isStale = false
+        guard let resolved = try? URL(
+            resolvingBookmarkData: data,
+            options: [.withSecurityScope],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) else {
+            return nil
+        }
+        if isStale {
+            onStale(resolved)
+        }
+        return resolved
     }
 }

@@ -6,6 +6,7 @@ private enum InspectorTab: String, CaseIterable, Identifiable {
     case style
     case fineTune
     case displays
+    case settings
 
     var id: String { rawValue }
 
@@ -14,6 +15,7 @@ private enum InspectorTab: String, CaseIterable, Identifiable {
         case .style: "Style"
         case .fineTune: "Fine-Tune"
         case .displays: "Displays"
+        case .settings: "Settings"
         }
     }
 }
@@ -72,6 +74,8 @@ public struct MenuBarView: View {
                         FineTuneAndPowerView(coordinator: coordinator)
                     case .displays:
                         DisplaySelectorView(coordinator: coordinator)
+                    case .settings:
+                        SettingsAndDiagnosticsView(coordinator: coordinator)
                     }
                 }
                 .padding(14)
@@ -84,28 +88,15 @@ public struct MenuBarView: View {
                 .padding(.vertical, 10)
         }
         .frame(
-            minWidth: 356,
-            idealWidth: onPopOut == nil ? 396 : 368,
-            maxHeight: onPopOut == nil ? 960 : 620
+            minWidth: 372,
+            idealWidth: onPopOut == nil ? 408 : 384,
+            maxHeight: onPopOut == nil ? 980 : 640
         )
     }
 
     private var headerSection: some View {
         HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.accentColor, Color.indigo],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 34, height: 34)
-                Image(systemName: "textformat.abc")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
+            FloatingCharLogoView(size: 34)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -179,7 +170,7 @@ public struct MenuBarView: View {
             return "Static photo · 0% idle\(displaySuffix)"
         }
         if coordinator.decision.shouldAnimate {
-            return "\(kind.rawValue.uppercased()) · ≤\(Int(coordinator.decision.effectiveFPS)) FPS\(displaySuffix)"
+            return "\(kind.rawValue.uppercased()) · ≤\(Int(coordinator.decision.effectiveFPS)) Hz\(displaySuffix)"
         }
         let reason = coordinator.decision.pauseReasons.first?.displayLabel ?? "Paused"
         return "\(reason)\(displaySuffix)"
@@ -212,6 +203,17 @@ public struct MenuBarView: View {
 
                 if coordinator.currentMediaURL != nil {
                     HStack(spacing: 3) {
+                        if coordinator.currentMediaKind?.isAnimated == true {
+                            Button {
+                                coordinator.replayMedia()
+                            } label: {
+                                Image(systemName: "arrow.counterclockwise")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Replay from start")
+                        }
+
                         Button {
                             Task { await coordinator.loadAdjacentMedia(offset: -1) }
                         } label: {
@@ -282,12 +284,9 @@ public struct MenuBarView: View {
 
     private var footerSection: some View {
         HStack {
-            Button("Reset Style") {
-                coordinator.resetDefaults()
-            }
-            .buttonStyle(.borderless)
-            .font(.system(size: 11.5))
-            .foregroundStyle(.secondary)
+            Text("v\(AppVersion.marketing)")
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundStyle(.tertiary)
 
             Spacer()
 

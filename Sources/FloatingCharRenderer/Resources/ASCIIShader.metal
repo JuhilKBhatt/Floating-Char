@@ -8,6 +8,7 @@ struct ASCIIUniforms {
     float2 glyphInfo;       // x = glyphCount, y = sharpness
     float4 tintColor;
     float4 backgroundColor;
+    float4 viewportRegion;  // x = offsetU, y = offsetV, z = scaleU, w = scaleV
     float brightness;
     float contrast;
     float gamma;
@@ -102,15 +103,18 @@ fragment float4 asciiFragment(
     float2 cellCoord = floor(pixelPos / cellSize);
     float2 localUV = fract(pixelPos / cellSize);
 
-    float2 cellCenterUV = ((cellCoord + 0.5) * cellSize) / viewport;
-    float2 sourceUV = (cellCenterUV - 0.5) * uniforms.uvScale + 0.5;
+    // Map local display cell UV into global multi-display span UV region.
+    float2 localScreenCellUV = ((cellCoord + 0.5) * cellSize) / viewport;
+    float2 globalCellUV = uniforms.viewportRegion.xy + localScreenCellUV * uniforms.viewportRegion.zw;
+    float2 sourceUV = (globalCellUV - 0.5) * uniforms.uvScale + 0.5;
 
     if (sourceUV.x < 0.0 || sourceUV.x > 1.0 || sourceUV.y < 0.0 || sourceUV.y > 1.0) {
         return float4(uniforms.backgroundColor.rgb, 1.0);
     }
 
-    // 2x2 sub-cell box filter for clean, flicker-free cell luminance.
-    float2 halfCellUV = (0.25 * cellSize / viewport) * uniforms.uvScale;
+    // 2x2 sub-cell box filter scaled by the span region for flicker-free luminance.
+    float2 spanScale = uniforms.viewportRegion.zw * uniforms.uvScale;
+    float2 halfCellUV = (0.25 * cellSize / viewport) * spanScale;
     float3 c0 = sourceTexture.sample(sourceSampler, clamp(sourceUV + float2(-halfCellUV.x, -halfCellUV.y), 0.0, 1.0)).rgb;
     float3 c1 = sourceTexture.sample(sourceSampler, clamp(sourceUV + float2( halfCellUV.x, -halfCellUV.y), 0.0, 1.0)).rgb;
     float3 c2 = sourceTexture.sample(sourceSampler, clamp(sourceUV + float2(-halfCellUV.x,  halfCellUV.y), 0.0, 1.0)).rgb;
@@ -122,7 +126,7 @@ fragment float4 asciiFragment(
     // Local edge-contrast sharpening across neighboring cells for HD detail.
     float sharpness = uniforms.glyphInfo.y;
     if (sharpness > 0.001) {
-        float2 stepUV = (cellSize / viewport) * uniforms.uvScale;
+        float2 stepUV = (cellSize / viewport) * spanScale;
         float lL = luma709(sourceTexture.sample(sourceSampler, clamp(sourceUV + float2(-stepUV.x, 0.0), 0.0, 1.0)).rgb);
         float lR = luma709(sourceTexture.sample(sourceSampler, clamp(sourceUV + float2( stepUV.x, 0.0), 0.0, 1.0)).rgb);
         float lU = luma709(sourceTexture.sample(sourceSampler, clamp(sourceUV + float2(0.0, -stepUV.y), 0.0, 1.0)).rgb);
@@ -131,8 +135,10 @@ fragment float4 asciiFragment(
         luma = clamp(luma + sharpness * (luma - neighborAvg), 0.0, 1.0);
     }
 
-    // Tone shaping.
-    float tonedLuma = clamp((luma - 0.5) * uniforms.contrast + 0.5 + uniforms.brightness, 0.0, 1.0);
+    // Perceptual midtone curve calibrated so brightness=0.00 renders bright and punchy
+    // while true black (<= 0.008) stays pure empty space.
+    float baseLuma = luma <= 0.008 ? luma : pow(clamp(luma, 0.0, 1.0), 0.60);
+    float tonedLuma = clamp((baseLuma - 0.5) * uniforms.contrast + 0.5 + uniforms.brightness * 0.55, 0.0, 1.0);
     if (uniforms.gamma > 0.0) {
         tonedLuma = pow(tonedLuma, 1.0 / uniforms.gamma);
     }
@@ -150,25 +156,25 @@ fragment float4 asciiFragment(
     // Sample isolated 2D-array slice with mipmaps (zero neighbor glyph bleeding).
     float glyphAlpha = glyphAtlas.sample(glyphSampler, localUV, glyphIndex).r;
 
-    // High-definition color sampling: blend exact per-pixel color with cell average.
+    // High-definition color sampling across the display's span region.
     float3 rawColor = cellRGB;
     if (uniforms.perPixelColor == 1u) {
-        float2 pixelSourceUV = clamp((in.uv - 0.5) * uniforms.uvScale + 0.5, 0.0, 1.0);
+        float2 globalPixelUV = uniforms.viewportRegion.xy + in.uv * uniforms.viewportRegion.zw;
+        float2 pixelSourceUV = clamp((globalPixelUV - 0.5) * uniforms.uvScale + 0.5, 0.0, 1.0);
         float3 pixelRGB = sourceTexture.sample(sourceSampler, pixelSourceUV).rgb;
         rawColor = mix(cellRGB, pixelRGB, 0.75);
     }
 
-    // Luma-preserving saturation boost (allows >1.0 EDR highlights in 16-bit HDR mode).
+    // Luma-preserving saturation boost.
     float colorLuma = luma709(rawColor);
     float3 vibrantColor = max(mix(float3(colorLuma), rawColor, uniforms.saturation), float3(0.0));
 
-    // Compensate for thin glyph stroke coverage so dark moody wallpapers stay vivid in 10-bit color.
-    // The glyph shape itself already encodes dark-to-bright density, so lifting stroke value prevents crushed midtones.
+    // Stronger stroke-brightness compensation so 0.00 brightness looks vibrant on dark walls.
     float maxCh = max(max(vibrantColor.r, vibrantColor.g), vibrantColor.b);
     float3 glyphColor = vibrantColor;
     if (maxCh > 0.002) {
-        float lifted = min(1.35, maxCh * 1.60 + 0.22);
-        glyphColor = (vibrantColor / maxCh) * mix(maxCh, lifted, 0.85);
+        float lifted = min(1.55, maxCh * 1.90 + 0.36);
+        glyphColor = (vibrantColor / maxCh) * mix(maxCh, lifted, 0.90);
     }
 
     float3 foreground;
@@ -184,7 +190,7 @@ fragment float4 asciiFragment(
             break;
         case 2u: // fullColor
             foreground = glyphColor;
-            ambientSource = glyphColor * max(tonedLuma, 0.15);
+            ambientSource = glyphColor * max(tonedLuma, 0.18);
             break;
         case 3u: // inverted
             foreground = uniforms.tintColor.rgb;
@@ -192,14 +198,19 @@ fragment float4 asciiFragment(
             break;
         case 4u: // palette
             foreground = samplePalette(uniforms.paletteID, tonedLuma);
-            ambientSource = foreground * max(tonedLuma, 0.15);
+            ambientSource = foreground * max(tonedLuma, 0.18);
             break;
         default:
             foreground = glyphColor;
             break;
     }
 
-    float3 underlay = mix(uniforms.backgroundColor.rgb, ambientSource * 0.42, uniforms.backgroundBleed);
+    // Apply exposure gain from brightness slider across all color modes.
+    float exposureGain = max(0.10, 1.0 + uniforms.brightness * 0.75);
+    foreground = foreground * exposureGain;
+    ambientSource = ambientSource * exposureGain;
+
+    float3 underlay = mix(uniforms.backgroundColor.rgb, ambientSource * 0.44, uniforms.backgroundBleed);
     float3 finalRGB = mix(underlay, foreground, glyphAlpha);
     return float4(finalRGB, 1.0);
 }

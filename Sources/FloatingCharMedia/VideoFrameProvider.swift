@@ -3,25 +3,29 @@ import CoreVideo
 import Foundation
 import Metal
 
-/// Hardware-decoded, seamlessly looping video provider using `AVQueuePlayer`,
-/// `AVPlayerLooper`, `AVPlayerItemVideoOutput`, and a reusable `CVMetalTextureCache`
-/// for zero-copy `CVPixelBuffer` → `MTLTexture` handoff (16-bit half-float for 10-bit video).
+/// Hardware-decoded, instant-replay looping video provider backed by a single `AVPlayer` +
+/// single `AVPlayerItem` permanently bound to `AVPlayerItemVideoOutput` and a reusable
+/// `CVMetalTextureCache` (avoiding `AVPlayerLooper` item-detachment stalls on replay).
 @MainActor
 public final class VideoFrameProvider {
     public let url: URL
     public let nominalFrameRate: Float
+    public let durationSeconds: Double
     public let videoPixelFormat: MTLPixelFormat
 
-    private let player: AVQueuePlayer
-    private let looper: AVPlayerLooper
+    private let player: AVPlayer
+    private let playerItem: AVPlayerItem
     private let videoOutput: AVPlayerItemVideoOutput
     private var textureCache: CVMetalTextureCache?
     private var currentCVTexture: CVMetalTexture?
+    private nonisolated(unsafe) var endObserver: NSObjectProtocol?
+    private var isSeekingToStart = false
 
     public private(set) var currentTexture: MTLTexture?
     public private(set) var isPlaying: Bool = false
+    public private(set) var loopCount: Int = 0
 
-    private static nonisolated func loadNominalFrameRate(from url: URL) async throws -> Float {
+    private static nonisolated func loadVideoMetadata(from url: URL) async throws -> (fps: Float, duration: CMTime) {
         let asset = AVURLAsset(url: url)
         let tracks: [AVAssetTrack]
         do {
@@ -33,7 +37,12 @@ public final class VideoFrameProvider {
             throw MediaError.noVideoTrack
         }
         let fps = (try? await videoTrack.load(.nominalFrameRate)) ?? 30
-        return fps > 0 ? fps : 30
+        let trackRange = try? await videoTrack.load(.timeRange)
+        let assetDuration = (try? await asset.load(.duration)) ?? .invalid
+        let rawDuration = (trackRange?.duration.isNumeric == true && (trackRange?.duration.seconds ?? 0) > 0)
+            ? trackRange!.duration
+            : assetDuration
+        return (fps > 0 ? fps : 30, rawDuration)
     }
 
     private static nonisolated func loadInitialCGImage(from url: URL) async -> CGImage? {
@@ -49,10 +58,14 @@ public final class VideoFrameProvider {
             throw MediaError.fileNotFound(url.lastPathComponent)
         }
 
-        let fps = try await Self.loadNominalFrameRate(from: url)
+        let metadata = try await Self.loadVideoMetadata(from: url)
         let initialCGImage = await Self.loadInitialCGImage(from: url)
         let asset = AVURLAsset(url: url)
-        let templateItem = AVPlayerItem(asset: asset)
+        let item = AVPlayerItem(asset: asset)
+
+        if metadata.duration.isNumeric && metadata.duration.seconds > 0 {
+            item.forwardPlaybackEndTime = metadata.duration
+        }
 
         let cvFormat: OSType = preferDeepColor ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_32BGRA
         let metalFormat: MTLPixelFormat = preferDeepColor ? .rgba16Float : .bgra8Unorm
@@ -62,7 +75,8 @@ public final class VideoFrameProvider {
             kCVPixelBufferMetalCompatibilityKey as String: true
         ]
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: outputAttributes)
-        templateItem.add(output)
+        output.suppressesPlayerRendering = true
+        item.add(output)
 
         var cache: CVMetalTextureCache?
         let cacheStatus = CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
@@ -70,18 +84,20 @@ public final class VideoFrameProvider {
             throw MediaError.metalAllocationFailed
         }
 
-        let queuePlayer = AVQueuePlayer()
-        queuePlayer.isMuted = true
-        queuePlayer.actionAtItemEnd = .none
-        queuePlayer.preventsDisplaySleepDuringVideoPlayback = false
-
-        let playerLooper = AVPlayerLooper(player: queuePlayer, templateItem: templateItem)
+        let avPlayer = AVPlayer(playerItem: item)
+        avPlayer.isMuted = true
+        avPlayer.actionAtItemEnd = .none
+        avPlayer.automaticallyWaitsToMinimizeStalling = false
+        avPlayer.preventsDisplaySleepDuringVideoPlayback = false
 
         self.url = url
-        self.nominalFrameRate = fps
+        self.nominalFrameRate = metadata.fps
+        self.durationSeconds = (metadata.duration.isNumeric && metadata.duration.seconds > 0)
+            ? metadata.duration.seconds
+            : 0
         self.videoPixelFormat = metalFormat
-        self.player = queuePlayer
-        self.looper = playerLooper
+        self.player = avPlayer
+        self.playerItem = item
         self.videoOutput = output
         self.textureCache = createdCache
 
@@ -92,6 +108,22 @@ public final class VideoFrameProvider {
             } else {
                 self.currentTexture = try? StaticPhotoLoader.makeRGBATexture(from: cgImage, device: device)
             }
+        }
+
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.loopToBeginning()
+            }
+        }
+    }
+
+    deinit {
+        if let observer = endObserver {
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 
@@ -105,23 +137,62 @@ public final class VideoFrameProvider {
         isPlaying = false
     }
 
+    /// Immediately seeks back to frame 0 with zero tolerance and resumes playback if active.
+    public func replayFromStart() {
+        guard !isSeekingToStart else { return }
+        isSeekingToStart = true
+        let shouldResume = isPlaying
+        player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isSeekingToStart = false
+                if shouldResume && self.isPlaying {
+                    self.player.play()
+                }
+            }
+        }
+    }
+
+    private func loopToBeginning() {
+        guard isPlaying, !isSeekingToStart else { return }
+        isSeekingToStart = true
+        loopCount += 1
+        player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isSeekingToStart = false
+                if self.isPlaying {
+                    self.player.play()
+                }
+            }
+        }
+    }
+
     public func stop() {
+        if let observer = endObserver {
+            NotificationCenter.default.removeObserver(observer)
+            endObserver = nil
+        }
         player.pause()
-        looper.disableLooping()
-        player.removeAllItems()
+        player.replaceCurrentItem(with: nil)
         currentCVTexture = nil
         currentTexture = nil
         if let cache = textureCache {
             CVMetalTextureCacheFlush(cache, 0)
         }
+        isSeekingToStart = false
         isPlaying = false
     }
 
     public func copyLatestFrame(forHostTime hostTime: CFTimeInterval = CACurrentMediaTime()) -> MTLTexture? {
         guard let cache = textureCache else { return nil }
 
-        if let currentItem = player.currentItem, !currentItem.outputs.contains(videoOutput) {
-            currentItem.add(videoOutput)
+        // Proactive near-end wrap eliminates trailing silence/container-padding stalls.
+        if isPlaying && !isSeekingToStart && durationSeconds > 0.2 {
+            let currentSec = playerItem.currentTime().seconds
+            if currentSec.isFinite && currentSec >= durationSeconds - 0.025 {
+                loopToBeginning()
+            }
         }
 
         let itemTime = videoOutput.itemTime(forHostTime: hostTime)
@@ -165,12 +236,8 @@ public final class VideoFrameProvider {
     }
 
     public func copyCurrentPixelBufferTexture() -> MTLTexture? {
-        guard let cache = textureCache,
-              let currentItem = player.currentItem else { return nil }
-        if !currentItem.outputs.contains(videoOutput) {
-            currentItem.add(videoOutput)
-        }
-        let itemTime = currentItem.currentTime()
+        guard let cache = textureCache else { return nil }
+        let itemTime = playerItem.currentTime()
         guard itemTime.isValid,
               let pixelBuffer = videoOutput.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) else {
             return nil

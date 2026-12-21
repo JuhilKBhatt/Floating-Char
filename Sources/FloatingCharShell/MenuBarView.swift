@@ -30,6 +30,8 @@ public struct MenuBarView: View {
 
     @State private var selectedTab: InspectorTab = .style
 
+    private var isMenuBarPopover: Bool { onPopOut != nil }
+
     public init(
         coordinator: WallpaperCoordinator,
         onPopOut: (() -> Void)? = nil,
@@ -65,8 +67,8 @@ public struct MenuBarView: View {
 
             Divider()
 
-            ScrollView {
-                Group {
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 0) {
                     switch selectedTab {
                     case .style:
                         StyleControlsView(coordinator: coordinator)
@@ -79,7 +81,9 @@ public struct MenuBarView: View {
                     }
                 }
                 .padding(14)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
+            .frame(minHeight: isMenuBarPopover ? 360 : 240, maxHeight: .infinity)
 
             Divider()
 
@@ -88,9 +92,12 @@ public struct MenuBarView: View {
                 .padding(.vertical, 10)
         }
         .frame(
-            minWidth: 372,
-            idealWidth: onPopOut == nil ? 408 : 384,
-            maxHeight: onPopOut == nil ? 980 : 640
+            minWidth: isMenuBarPopover ? 392 : 364,
+            idealWidth: isMenuBarPopover ? 392 : 408,
+            maxWidth: isMenuBarPopover ? 392 : .infinity,
+            minHeight: isMenuBarPopover ? 640 : 496,
+            idealHeight: isMenuBarPopover ? 640 : 646,
+            maxHeight: isMenuBarPopover ? 640 : .infinity
         )
     }
 

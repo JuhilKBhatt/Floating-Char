@@ -44,8 +44,12 @@ public enum RAMFrameBankPlanner {
     public static let rgbaBytesPerPixel: Double = 4.0
     public static let defaultBytesPerPixel: Double = nv12BytesPerPixel
 
-    private static let primaryMaxDimensions = [480, 384, 320, 256, 224, 192, 160]
-    private static let fallbackMaxDimensions = [320, 256, 224, 192, 160]
+    /// Vertical compression factor matching ~2:1 ASCII cell aspect ratio so horizontal
+    /// resolution gets priority inside the strict memory budget without starving rows.
+    public static let verticalCompressionFactor: Double = 0.55
+
+    private static let primaryMaxDimensions = [512, 448, 384, 320, 288, 256, 224]
+    private static let fallbackMaxDimensions = [384, 320, 256, 224]
     private static let minimumEdge = 16
 
     /// Computes a pre-encode plan for a video with known dimensions, duration, and nominal FPS.
@@ -161,6 +165,22 @@ public enum RAMFrameBankPlanner {
         return (evenW, evenH)
     }
 
+    /// Anisotropically scales a source frame for ~2:1 ASCII cells, preserving horizontal detail
+    /// while reducing wasted vertical pixels so the frame bank stays compact.
+    public static func scaledAnisotropicEvenSize(
+        width: Int,
+        height: Int,
+        maxWidth: Int,
+        verticalFactor: Double = verticalCompressionFactor
+    ) -> (width: Int, height: Int) {
+        let s = min(1.0, Double(maxWidth) / Double(max(1, width)))
+        let rawW = max(minimumEdge, Int((Double(width) * s).rounded()))
+        let rawH = max(minimumEdge, Int((Double(height) * s * verticalFactor).rounded()))
+        let evenW = max(minimumEdge, rawW & ~1)
+        let evenH = max(minimumEdge, rawH & ~1)
+        return (evenW, evenH)
+    }
+
     private static func firstFittingPlan(
         naturalWidth: Int,
         naturalHeight: Int,
@@ -176,7 +196,7 @@ public enum RAMFrameBankPlanner {
         guard estimatedFrames <= maxArraySlices else { return nil }
 
         for maxDim in maxDimensions {
-            let scaled = scaledEvenSize(width: naturalWidth, height: naturalHeight, maxDimension: maxDim)
+            let scaled = scaledAnisotropicEvenSize(width: naturalWidth, height: naturalHeight, maxWidth: maxDim)
             let bytesPerFrame = max(1, Int(ceil(Double(scaled.width * scaled.height) * bytesPerPixel)))
             let (totalBytes, overflow) = bytesPerFrame.multipliedReportingOverflow(by: estimatedFrames)
             if !overflow && totalBytes <= budgetBytes {

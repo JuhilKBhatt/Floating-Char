@@ -14,6 +14,8 @@ public final class RAMFrameBank: @unchecked Sendable {
     public let totalDuration: TimeInterval
     public let nativeFPS: Double
     public let frameSize: CGSize
+    /// True source aspect size (e.g. 1280×720) used for Fit/Fill UV math even when storage is anisotropic.
+    public let displayAspectSize: CGSize
     public let memoryBytes: Int
 
     public var isNV12: Bool { chromaTexture != nil }
@@ -26,6 +28,7 @@ public final class RAMFrameBank: @unchecked Sendable {
         frameDurations: [TimeInterval],
         nativeFPS: Double,
         frameSize: CGSize,
+        displayAspectSize: CGSize? = nil,
         memoryBytes: Int
     ) {
         precondition(!frameDurations.isEmpty, "RAMFrameBank requires at least one frame.")
@@ -41,6 +44,7 @@ public final class RAMFrameBank: @unchecked Sendable {
         self.totalDuration = frameDurations.reduce(0, +)
         self.nativeFPS = max(1.0, nativeFPS)
         self.frameSize = frameSize
+        self.displayAspectSize = displayAspectSize ?? frameSize
         self.memoryBytes = max(0, memoryBytes)
     }
 

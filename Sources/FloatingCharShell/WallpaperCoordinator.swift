@@ -66,8 +66,38 @@ private final class MediaSession {
 
     var currentTexture: MTLTexture? {
         if let staticTexture { return staticTexture }
-        if let ramBank { return ramBank.texture(at: ramFrameIndex) }
+        if let ramBank { return ramBank.primaryTexture }
         return currentGIFTexture ?? videoProvider?.currentTexture
+    }
+
+    func makePayload(
+        viewportRegion: ViewportRegion = .full,
+        framingViewportSize: CGSize? = nil
+    ) -> DisplayDrawPayload? {
+        if let staticTexture {
+            return DisplayDrawPayload(
+                sourceTexture: staticTexture,
+                viewportRegion: viewportRegion,
+                framingViewportSize: framingViewportSize
+            )
+        }
+        if let ramBank {
+            return DisplayDrawPayload(
+                sourceTexture: ramBank.primaryTexture,
+                chromaTexture: ramBank.chromaTexture,
+                sliceIndex: ramBank.sliceIndex(at: ramFrameIndex),
+                viewportRegion: viewportRegion,
+                framingViewportSize: framingViewportSize
+            )
+        }
+        if let tex = currentGIFTexture ?? videoProvider?.currentTexture {
+            return DisplayDrawPayload(
+                sourceTexture: tex,
+                viewportRegion: viewportRegion,
+                framingViewportSize: framingViewportSize
+            )
+        }
+        return nil
     }
 
     var sourceMaxFPS: Double {
@@ -1215,24 +1245,20 @@ public final class WallpaperCoordinator: ObservableObject {
         return { descriptor in
             switch mode {
             case .mirror:
-                guard let tex = self.primarySession.currentTexture else { return nil }
-                return DisplayDrawPayload(sourceTexture: tex)
+                return self.primarySession.makePayload()
             case .span:
-                guard let tex = self.primarySession.currentTexture else { return nil }
                 let region = DisplaySpanLayout.viewportRegion(for: descriptor.frame, in: unionFrame)
                 let framingSize = CGSize(
                     width: unionFrame.width * descriptor.backingScaleFactor,
                     height: unionFrame.height * descriptor.backingScaleFactor
                 )
-                return DisplayDrawPayload(
-                    sourceTexture: tex,
+                return self.primarySession.makePayload(
                     viewportRegion: region,
                     framingViewportSize: framingSize
                 )
             case .separate:
                 let session = self.perDisplaySessions[descriptor.uuid] ?? self.primarySession
-                guard let tex = session.currentTexture else { return nil }
-                return DisplayDrawPayload(sourceTexture: tex)
+                return session.makePayload()
             }
         }
     }

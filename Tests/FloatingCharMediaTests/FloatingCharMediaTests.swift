@@ -199,7 +199,7 @@ struct FloatingCharMediaTests {
         #expect(tex.pixelFormat == .bgra8Unorm)
     }
 
-    @Test("MediaPreEncoder bakes GIF and MOV into GPU-private RAMFrameBanks that render offscreen")
+    @Test("MediaPreEncoder bakes GIF (RGBA8 array) and MOV (NV12 array) into GPU-private RAMFrameBanks that render offscreen")
     func mediaPreEncoderRAMBanks() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -217,11 +217,15 @@ struct FloatingCharMediaTests {
 
         let gifBank = try #require(await MediaPreEncoder.encodeGIF(url: gifURL, device: renderer.device, budgetMB: 64))
         #expect(gifBank.frameCount == 2)
-        #expect(gifBank.texture(at: 0).storageMode == .private)
+        #expect(gifBank.isNV12 == false)
+        #expect(gifBank.primaryTexture.textureType == .type2DArray)
+        #expect(gifBank.primaryTexture.storageMode == .private)
         #expect(gifBank.memoryBytes > 0)
         #expect(gifBank.duration(at: 0) == GIFTiming.defaultDelay)
         let gifOut = try renderer.renderOffscreen(
-            sourceTexture: gifBank.texture(at: 0),
+            sourceTexture: gifBank.primaryTexture,
+            chromaTexture: gifBank.chromaTexture,
+            sliceIndex: gifBank.sliceIndex(at: 0),
             outputSize: CGSize(width: 128, height: 128),
             config: config
         )
@@ -234,10 +238,16 @@ struct FloatingCharMediaTests {
             budgetMB: 64
         ))
         #expect(movBank.frameCount >= 1)
-        #expect(movBank.texture(at: 0).storageMode == .private)
+        #expect(movBank.isNV12 == true)
+        #expect(movBank.primaryTexture.textureType == .type2DArray)
+        #expect(movBank.primaryTexture.pixelFormat == .r8Unorm)
+        #expect(movBank.chromaTexture?.pixelFormat == .rg8Unorm)
+        #expect(movBank.primaryTexture.storageMode == .private)
         #expect(movBank.memoryBytes > 0)
         let movOut = try renderer.renderOffscreen(
-            sourceTexture: movBank.texture(at: 0),
+            sourceTexture: movBank.primaryTexture,
+            chromaTexture: movBank.chromaTexture,
+            sliceIndex: movBank.sliceIndex(at: 0),
             outputSize: CGSize(width: 128, height: 128),
             config: config
         )

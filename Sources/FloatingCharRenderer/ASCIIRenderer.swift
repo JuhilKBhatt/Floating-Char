@@ -7,6 +7,17 @@ import Metal
 /// 1. `asciiCellCompute` runs once per ASCII cell into compact GPU-private grid textures.
 /// 2. `asciiFragment` composites glyphs from a mipmapped 2D-array atlas onto the display target.
 public final class ASCIIRenderer {
+    private enum SourceVariant: Hashable {
+        case texture2D
+        case nv12Array
+        case rgbaArray
+    }
+
+    private struct PipelineKey: Hashable {
+        let format: MTLPixelFormat
+        let variant: SourceVariant
+    }
+
     private struct CellGridKey: Hashable {
         let columns: Int
         let rows: Int
@@ -22,9 +33,9 @@ public final class ASCIIRenderer {
     public let atlasBuilder: GlyphAtlasBuilder
 
     private let vertexFunction: MTLFunction
-    private let fragmentFunction: MTLFunction
-    private let cellComputePipeline: MTLComputePipelineState
-    private var pipelineCache: [MTLPixelFormat: MTLRenderPipelineState] = [:]
+    private let fragmentFunctions: [SourceVariant: MTLFunction]
+    private let cellComputePipelines: [SourceVariant: MTLComputePipelineState]
+    private var pipelineCache: [PipelineKey: MTLRenderPipelineState] = [:]
     private let sourceSampler: MTLSamplerState
     private let glyphSampler: MTLSamplerState
 
@@ -64,14 +75,22 @@ public final class ASCIIRenderer {
         }
 
         guard let vertexFunc = library.makeFunction(name: "asciiVertex"),
-              let fragmentFunc = library.makeFunction(name: "asciiFragment"),
-              let computeFunc = library.makeFunction(name: "asciiCellCompute") else {
+              let frag2D = library.makeFunction(name: "asciiFragment"),
+              let fragNV12 = library.makeFunction(name: "asciiFragmentNV12"),
+              let fragArray = library.makeFunction(name: "asciiFragmentArray"),
+              let comp2D = library.makeFunction(name: "asciiCellCompute"),
+              let compNV12 = library.makeFunction(name: "asciiCellComputeNV12"),
+              let compArray = library.makeFunction(name: "asciiCellComputeArray") else {
             throw RendererError.pipelineCreationFailed("Missing shader entry points")
         }
 
-        let computeState: MTLComputePipelineState
+        let compute2D: MTLComputePipelineState
+        let computeNV12: MTLComputePipelineState
+        let computeArray: MTLComputePipelineState
         do {
-            computeState = try resolvedDevice.makeComputePipelineState(function: computeFunc)
+            compute2D = try resolvedDevice.makeComputePipelineState(function: comp2D)
+            computeNV12 = try resolvedDevice.makeComputePipelineState(function: compNV12)
+            computeArray = try resolvedDevice.makeComputePipelineState(function: compArray)
         } catch {
             throw RendererError.pipelineCreationFailed("Compute pipeline failed: \(error)")
         }
@@ -100,31 +119,45 @@ public final class ASCIIRenderer {
         self.commandQueue = queue
         self.atlasBuilder = GlyphAtlasBuilder(device: resolvedDevice, commandQueue: queue)
         self.vertexFunction = vertexFunc
-        self.fragmentFunction = fragmentFunc
-        self.cellComputePipeline = computeState
+        self.fragmentFunctions = [
+            .texture2D: frag2D,
+            .nv12Array: fragNV12,
+            .rgbaArray: fragArray
+        ]
+        self.cellComputePipelines = [
+            .texture2D: compute2D,
+            .nv12Array: computeNV12,
+            .rgbaArray: computeArray
+        ]
         self.sourceSampler = srcSampler
         self.glyphSampler = glySampler
 
-        // Pre-warm common output formats.
+        // Pre-warm common output formats across all source variants.
         for fmt in [MTLPixelFormat.bgr10a2Unorm, .rgba16Float, .bgra8Unorm] {
-            _ = try pipelineState(for: fmt)
+            for variant in [SourceVariant.texture2D, .nv12Array, .rgbaArray] {
+                _ = try pipelineState(for: fmt, variant: variant)
+            }
         }
     }
 
-    private func pipelineState(for pixelFormat: MTLPixelFormat) throws -> MTLRenderPipelineState {
-        if let cached = pipelineCache[pixelFormat] {
+    private func pipelineState(for pixelFormat: MTLPixelFormat, variant: SourceVariant) throws -> MTLRenderPipelineState {
+        let key = PipelineKey(format: pixelFormat, variant: variant)
+        if let cached = pipelineCache[key] {
             return cached
+        }
+        guard let frag = fragmentFunctions[variant] else {
+            throw RendererError.pipelineCreationFailed("Missing fragment shader for \(variant)")
         }
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = vertexFunction
-        descriptor.fragmentFunction = fragmentFunction
+        descriptor.fragmentFunction = frag
         descriptor.colorAttachments[0].pixelFormat = pixelFormat
         do {
             let state = try device.makeRenderPipelineState(descriptor: descriptor)
-            pipelineCache[pixelFormat] = state
+            pipelineCache[key] = state
             return state
         } catch {
-            throw RendererError.pipelineCreationFailed("Pipeline failed for \(pixelFormat): \(error)")
+            throw RendererError.pipelineCreationFailed("Pipeline failed for \(pixelFormat)/\(variant): \(error)")
         }
     }
 
@@ -177,6 +210,8 @@ public final class ASCIIRenderer {
     /// renders its exact slice of the combined multi-display canvas.
     public func render(
         sourceTexture: MTLTexture,
+        chromaTexture: MTLTexture? = nil,
+        sliceIndex: Int = 0,
         renderPassDescriptor: MTLRenderPassDescriptor,
         drawable: MTLDrawable?,
         viewportSize: CGSize,
@@ -193,7 +228,18 @@ public final class ASCIIRenderer {
             throw RendererError.commandBufferFailed
         }
 
-        let pipeline = try pipelineState(for: outputPixelFormat)
+        let variant: SourceVariant
+        if sourceTexture.textureType == .type2DArray {
+            variant = (chromaTexture != nil) ? .nv12Array : .rgbaArray
+        } else {
+            variant = .texture2D
+        }
+
+        let pipeline = try pipelineState(for: outputPixelFormat, variant: variant)
+        guard let computePipeline = cellComputePipelines[variant] else {
+            completion?(0)
+            throw RendererError.pipelineCreationFailed("Missing compute pipeline for \(variant)")
+        }
         let scale = max(1.0, Double(backingScaleFactor))
         let cellPixelWidth = max(2.0, config.cellWidth * scale)
         let metrics = ASCIIGridCalculator.gridMetrics(
@@ -226,18 +272,25 @@ public final class ASCIIRenderer {
             glyphCount: atlas.glyphCount,
             config: config
         )
+        var slice = UInt32(max(0, min(sliceIndex, max(0, sourceTexture.arrayLength - 1))))
 
         // Pass 1: Compute per-cell luminance, glyph index, foreground color, and underlay.
         guard let computeEncoder = commandBuffer.makeComputeCommandEncoder() else {
             completion?(0)
             throw RendererError.commandBufferFailed
         }
-        computeEncoder.setComputePipelineState(cellComputePipeline)
+        computeEncoder.setComputePipelineState(computePipeline)
         computeEncoder.setTexture(sourceTexture, index: 0)
         computeEncoder.setTexture(grids.colorGrid, index: 1)
         computeEncoder.setTexture(grids.metaGrid, index: 2)
+        if variant == .nv12Array, let chromaTexture {
+            computeEncoder.setTexture(chromaTexture, index: 3)
+        }
         computeEncoder.setSamplerState(sourceSampler, index: 0)
         computeEncoder.setBytes(&uniforms, length: MemoryLayout<ASCIIUniforms>.stride, index: 0)
+        if variant != .texture2D {
+            computeEncoder.setBytes(&slice, length: MemoryLayout<UInt32>.stride, index: 1)
+        }
         let threadsPerGroup = MTLSize(width: 8, height: 8, depth: 1)
         let threadgroups = MTLSize(
             width: (columns + 7) / 8,
@@ -257,9 +310,15 @@ public final class ASCIIRenderer {
         renderEncoder.setFragmentTexture(atlas.texture, index: 1)
         renderEncoder.setFragmentTexture(grids.colorGrid, index: 2)
         renderEncoder.setFragmentTexture(grids.metaGrid, index: 3)
+        if variant == .nv12Array, let chromaTexture {
+            renderEncoder.setFragmentTexture(chromaTexture, index: 4)
+        }
         renderEncoder.setFragmentSamplerState(sourceSampler, index: 0)
         renderEncoder.setFragmentSamplerState(glyphSampler, index: 1)
         renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<ASCIIUniforms>.stride, index: 0)
+        if variant != .texture2D {
+            renderEncoder.setFragmentBytes(&slice, length: MemoryLayout<UInt32>.stride, index: 1)
+        }
         renderEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         renderEncoder.endEncoding()
 
@@ -287,6 +346,8 @@ public final class ASCIIRenderer {
     /// Renders headlessly into a shared-memory `MTLTexture` for automated GPU snapshot tests.
     public func renderOffscreen(
         sourceTexture: MTLTexture,
+        chromaTexture: MTLTexture? = nil,
+        sliceIndex: Int = 0,
         outputSize: CGSize,
         backingScaleFactor: CGFloat = 1.0,
         pixelFormat: MTLPixelFormat? = nil,
@@ -324,6 +385,8 @@ public final class ASCIIRenderer {
 
         try render(
             sourceTexture: sourceTexture,
+            chromaTexture: chromaTexture,
+            sliceIndex: sliceIndex,
             renderPassDescriptor: pass,
             drawable: nil,
             viewportSize: CGSize(width: width, height: height),

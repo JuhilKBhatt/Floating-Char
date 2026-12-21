@@ -27,8 +27,8 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.5.0 Lock Screen & Startup Wallpaper Sync + Launch at Login Complete**: Renders crisp Display P3 ASCII snapshot PNGs and registers them via `NSWorkspace.setDesktopImageURL` so the wallpaper remains visible on the macOS Lock Screen and at system startup (with automatic original-wallpaper backup/restore and rotated filenames to defeat `WallpaperAgent` caching). Adds `LaunchAtLoginManager` (`SMAppService.mainApp` for `.app` bundles, `com.floatingchar.app.plist` LaunchAgent for standalone SwiftPM builds) and a new **System & Lock Screen** card in **Settings**. **42/42 tests passing.**
-- Measured release replay benchmark (`2560×1440` 10-bit Display P3 @ 30 FPS, `cellWidth = 7.0`, `perPixelColor = true`, single-core `task_info`): `Dreamy #pitstop.mov` baked in `1.42s` (`662` frames @ `480×270`, `327.3 MB` GPU private) → **2.45% CPU / 0.681 ms/frame GPU**; 4K60 `lost-signal-moewalls-com.mp4` baked in `8.60s` (`746` frames @ `480×270`, `368.8 MB` GPU private) → **2.31% CPU / 0.546 ms/frame GPU** (zero active video decoder process).
+- **v1.6.0 Strict <200 MB Total RAM Footprint Complete**: Cut real dual-display process memory (`TASK_VM_INFO.phys_footprint`) from **519.4 MB → 138–146 MB** (default `48 MB` NV12 cache, hard cap `64 MB`, legacy `384 MB` values clamped automatically). Converted `RAMFrameBank` to single GPU-private `type2DArray` textures using hardware **NV12 (1.5 B/px)** for videos and RGBA8 arrays for GIFs, added Rec. 709 NV12/Array Metal compute+fragment shader paths, switched `CAMetalLayer` to double-buffering (`maximumDrawableCount = 2`), downsampled static photos to `1600 px`, lowered Lock Screen snapshots to `2560 px`, and shrank bake batches to `4` with `autoreleasepool` draining. **42/42 tests passing.**
+- Measured dual-display (`3440×1440` + `1540×720`) `phys_footprint`: `10.3 MB` baseline, `70.3 MB` static 4K photo, `138.1 MB` `Dreamy #pitstop.mov` (`48 MB` default) / `181.2 MB` (`64 MB` max), `146.0 MB` 4K60 `lost-signal-moewalls-com.mp4` (`48 MB` default) / `195.8 MB` (`64 MB` max) — strictly under `200 MB` across every preset.
 - Next candidates (Post-v1 roadmap): `.app` bundle packaging, drag-and-drop playlists, background color controls, and notarized `.dmg` / Homebrew distribution.
 
 ---
@@ -45,6 +45,15 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-21 — v1.6.0 Strict <200 MB Total RAM Footprint (NV12 `type2DArray` + Double-Buffering)
+- **Root Cause**: The prior `384 MB` BGRA8 `RAMFrameBank` allocated `662–746` separate `MTLTexture`s (`+95 MB` GPU page-alignment overhead, `519.4 MB` total process footprint on `Dreamy #pitstop.mov`), `StaticPhotoLoader` cached `4096 px` `rgba16Float` photos (`165.2 MB` total), and triple-buffered `CAMetalLayer` drawables used `69.4 MB` across dual monitors.
+- **Completed** (`perf/strict-200mb-ram-cap`):
+  - **Core (`RAMFrameBankPlanner`, `AppVersion`)**: Lowered `defaultBudgetMB` to `48`, `supportedBudgetsMB` to `[0, 24, 32, 48, 64]`, and clamped `budgetRangeMB` to `0...64` (automatically clamping legacy `384 MB` saved configs). Added `nv12BytesPerPixel = 1.5` and Metal `maxArraySlices = 2048`. Bumped version to `1.6.0`.
+  - **Media (`RAMFrameBank`, `MediaPreEncoder`, `StaticPhotoLoader`, `VideoFrameProvider`)**: Replaced per-frame texture arrays with 1–2 GPU-private `MTLTextureType.type2DArray` allocations using native hardware **NV12** (`r8Unorm` Y + half-res `rg8Unorm` CbCr, `1.5 B/px`) for videos and `rgba8Unorm` arrays for GIFs, with `blitBatchSize = 4` and per-frame `autoreleasepool`. Capped `StaticPhotoLoader` to `1600 px` (with `autoreleasepool`) and `VideoFrameProvider` seed frame to `1280 px`.
+  - **Renderer (`ASCIIShader.metal`, `ASCIIRenderer`)**: Added Rec. 709 limited-range NV12 (`asciiCellComputeNV12`/`asciiFragmentNV12`) and RGBA8 array (`asciiCellComputeArray`/`asciiFragmentArray`) pipelines with shared helper logic, keeping `ASCIIUniforms` strictly `112 bytes`.
+  - **Shell (`DesktopWindowController`, `LockScreenWallpaperSync`, `WallpaperCoordinator`, `SettingsAndDiagnosticsView`)**: Switched `CAMetalLayer` to double-buffering (`maximumDrawableCount = 2`, `maxInFlightFrames = 2`, saving `23 MB` on dual monitors), capped Lock Screen snapshot PNGs to `2560 px` inside `autoreleasepool`, and routed `chromaTexture`/`sliceIndex` through `DisplayDrawPayload`.
+  - **Measured Dual-Display `phys_footprint` (`3440×1440` + `1540×720`)**: Baseline `10.3 MB`; static photo `70.3 MB`; `Dreamy #pitstop.mov` `108.2 MB` (`32 MB`), **`138.1 MB`** (`48 MB` default), `181.2 MB` (`64 MB` max); 4K60 `lost-signal-moewalls-com.mp4` `111.3 MB` (`32 MB`), **`146.0 MB`** (`48 MB` default), `195.8 MB` (`64 MB` max). **42/42 tests passing.**
 
 ### 2026-12-21 — v1.5.0 Lock Screen & Startup Wallpaper Sync + Launch at Login
 - **Root Cause**: macOS hides third-party desktop `NSWindow`s on the Lock Screen and before login, so only the system wallpaper set via `NSWorkspace.setDesktopImageURL` renders there.

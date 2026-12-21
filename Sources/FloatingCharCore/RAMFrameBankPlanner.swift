@@ -29,16 +29,24 @@ public struct RAMBakePlan: Equatable, Sendable {
     }
 }
 
-/// Pure planner selecting the highest-quality RAM frame-bank geometry that fits within a byte budget.
+/// Pure planner selecting the highest-quality RAM frame-bank geometry that fits within a strict
+/// memory budget so total process footprint (`phys_footprint`) stays under 200 MB.
 public enum RAMFrameBankPlanner {
-    public static let defaultBudgetMB: Int = 384
-    public static let supportedBudgetsMB: [Int] = [0, 256, 384, 512, 1024]
-    public static let budgetRangeMB: ClosedRange<Int> = 0...2048
+    public static let defaultBudgetMB: Int = 48
+    public static let supportedBudgetsMB: [Int] = [0, 24, 32, 48, 64]
+    public static let budgetRangeMB: ClosedRange<Int> = 0...64
 
-    private static let primaryMaxDimensions = [480, 384, 320, 256]
-    private static let fallbackMaxDimensions = [320, 256]
+    /// Maximum array slices guaranteed by Metal `type2DArray` on macOS GPUs.
+    public static let maxArraySlices = 2048
+
+    /// Hardware NV12 (4:2:0 Y + half-res CbCr) = 1.5 bytes/pixel (2.67× smaller than BGRA8).
+    public static let nv12BytesPerPixel: Double = 1.5
+    public static let rgbaBytesPerPixel: Double = 4.0
+    public static let defaultBytesPerPixel: Double = nv12BytesPerPixel
+
+    private static let primaryMaxDimensions = [480, 384, 320, 256, 224, 192, 160]
+    private static let fallbackMaxDimensions = [320, 256, 224, 192, 160]
     private static let minimumEdge = 16
-    public static let defaultBytesPerPixel = 4
 
     /// Computes a pre-encode plan for a video with known dimensions, duration, and nominal FPS.
     /// Returns `nil` when `budgetMB <= 0`, inputs are invalid, or no candidate fits within budget.
@@ -49,18 +57,19 @@ public enum RAMFrameBankPlanner {
         nominalFPS: Double,
         maxPlaybackFPS: Double,
         budgetMB: Int,
-        bytesPerPixel: Int = defaultBytesPerPixel
+        bytesPerPixel: Double = nv12BytesPerPixel
     ) -> RAMBakePlan? {
         guard budgetMB > 0,
               naturalWidth > 0, naturalHeight > 0,
               durationSeconds.isFinite, durationSeconds > 0,
               nominalFPS.isFinite, nominalFPS > 0,
               maxPlaybackFPS.isFinite, maxPlaybackFPS > 0,
-              bytesPerPixel > 0 else {
+              bytesPerPixel.isFinite, bytesPerPixel > 0 else {
             return nil
         }
 
-        let budgetBytes = budgetMB * 1024 * 1024
+        let effectiveBudgetMB = min(budgetMB, budgetRangeMB.upperBound)
+        let budgetBytes = effectiveBudgetMB * 1024 * 1024
         let targetFPS = max(15.0, min(nominalFPS, maxPlaybackFPS))
         let baseStride = max(1, Int(floor(nominalFPS / targetFPS)))
 
@@ -78,7 +87,7 @@ public enum RAMFrameBankPlanner {
             return fit
         }
 
-        // If still over budget, step stride higher (e.g. 60fps -> 30fps -> 20fps) at compact dims.
+        // If still over budget, step stride higher (e.g. 60fps -> 30fps -> 20fps -> 15fps).
         let higherStrides = [max(2, baseStride + 1), max(3, baseStride + 2), max(4, baseStride * 2)]
         var tried: Set<Int> = [baseStride]
         for stride in higherStrides where tried.insert(stride).inserted {
@@ -100,30 +109,31 @@ public enum RAMFrameBankPlanner {
     }
 
     /// Computes a pre-encode plan for an animated GIF with known frame count and dimensions.
-    /// Returns `nil` when `budgetMB <= 0`, inputs are invalid, or frames exceed budget.
+    /// Returns `nil` when `budgetMB <= 0`, inputs are invalid, or frames exceed budget/slice limits.
     public static func planGIF(
         width: Int,
         height: Int,
         frameCount: Int,
         averageFPS: Double = 15.0,
         budgetMB: Int,
-        bytesPerPixel: Int = defaultBytesPerPixel
+        bytesPerPixel: Double = rgbaBytesPerPixel
     ) -> RAMBakePlan? {
         guard budgetMB > 0,
               width > 0, height > 0,
-              frameCount > 0,
-              bytesPerPixel > 0 else {
+              frameCount > 0, frameCount <= maxArraySlices,
+              bytesPerPixel.isFinite, bytesPerPixel > 0 else {
             return nil
         }
 
-        let budgetBytes = budgetMB * 1024 * 1024
+        let effectiveBudgetMB = min(budgetMB, budgetRangeMB.upperBound)
+        let budgetBytes = effectiveBudgetMB * 1024 * 1024
         let rawMaxEdge = max(width, height)
         let candidateEdges = primaryMaxDimensions.filter { $0 < rawMaxEdge }
         let edgesToTry = [rawMaxEdge] + candidateEdges
 
         for maxEdge in edgesToTry {
             let scaled = scaledEvenSize(width: width, height: height, maxDimension: maxEdge)
-            let bytesPerFrame = scaled.width * scaled.height * bytesPerPixel
+            let bytesPerFrame = max(1, Int(ceil(Double(scaled.width * scaled.height) * bytesPerPixel)))
             let (totalBytes, overflow) = bytesPerFrame.multipliedReportingOverflow(by: frameCount)
             if !overflow && totalBytes <= budgetBytes {
                 return RAMBakePlan(
@@ -159,14 +169,15 @@ public enum RAMFrameBankPlanner {
         stride: Int,
         maxDimensions: [Int],
         budgetBytes: Int,
-        bytesPerPixel: Int
+        bytesPerPixel: Double
     ) -> RAMBakePlan? {
         let effectiveFPS = max(1.0, nominalFPS / Double(stride))
         let estimatedFrames = max(1, Int(ceil(durationSeconds * effectiveFPS)))
+        guard estimatedFrames <= maxArraySlices else { return nil }
 
         for maxDim in maxDimensions {
             let scaled = scaledEvenSize(width: naturalWidth, height: naturalHeight, maxDimension: maxDim)
-            let bytesPerFrame = scaled.width * scaled.height * bytesPerPixel
+            let bytesPerFrame = max(1, Int(ceil(Double(scaled.width * scaled.height) * bytesPerPixel)))
             let (totalBytes, overflow) = bytesPerFrame.multipliedReportingOverflow(by: estimatedFrames)
             if !overflow && totalBytes <= budgetBytes {
                 return RAMBakePlan(

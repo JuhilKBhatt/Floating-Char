@@ -123,30 +123,35 @@ public final class LockScreenWallpaperSync {
 
             let nativeW = max(1, display.pixelWidth)
             let nativeH = max(1, display.pixelHeight)
-            let maxEdge = 3840
+            let maxEdge = 2560
             let scaleRatio = nativeW > maxEdge ? Double(maxEdge) / Double(nativeW) : 1.0
             let targetW = max(16, Int((Double(nativeW) * scaleRatio).rounded()))
             let targetH = max(16, Int((Double(nativeH) * scaleRatio).rounded()))
             let effectiveScale = max(1.0, display.backingScaleFactor * scaleRatio)
 
-            let outTex = try renderer.renderOffscreen(
-                sourceTexture: payload.sourceTexture,
-                outputSize: CGSize(width: targetW, height: targetH),
-                backingScaleFactor: effectiveScale,
-                pixelFormat: .bgra8Unorm,
-                viewportRegion: payload.viewportRegion,
-                framingViewportSize: payload.framingViewportSize,
-                config: config
-            )
-
             let bytesPerRow = targetW * 4
-            var bytes = [UInt8](repeating: 0, count: bytesPerRow * targetH)
-            outTex.getBytes(
-                &bytes,
-                bytesPerRow: bytesPerRow,
-                from: MTLRegionMake2D(0, 0, targetW, targetH),
-                mipmapLevel: 0
-            )
+            let bytes: [UInt8] = try autoreleasepool {
+                let outTex = try renderer.renderOffscreen(
+                    sourceTexture: payload.sourceTexture,
+                    chromaTexture: payload.chromaTexture,
+                    sliceIndex: payload.sliceIndex,
+                    outputSize: CGSize(width: targetW, height: targetH),
+                    backingScaleFactor: effectiveScale,
+                    pixelFormat: .bgra8Unorm,
+                    viewportRegion: payload.viewportRegion,
+                    framingViewportSize: payload.framingViewportSize,
+                    config: config
+                )
+
+                var buffer = [UInt8](repeating: 0, count: bytesPerRow * targetH)
+                outTex.getBytes(
+                    &buffer,
+                    bytesPerRow: bytesPerRow,
+                    from: MTLRegionMake2D(0, 0, targetW, targetH),
+                    mipmapLevel: 0
+                )
+                return buffer
+            }
 
             // Record the user's pre-Floating-Char wallpaper once so we can restore it later.
             if savedOriginals[display.uuid] == nil,

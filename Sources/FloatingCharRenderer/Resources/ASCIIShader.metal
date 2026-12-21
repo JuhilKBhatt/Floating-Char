@@ -98,56 +98,50 @@ static inline float3 applyStrokeLift(float3 vibrantColor) {
     return (vibrantColor / maxCh) * mix(maxCh, lifted, 0.90);
 }
 
-// Pass 1: Runs once per ASCII cell (~350x fewer invocations than fragment shading).
-// Computes 2x2 average, 4-neighbor sharpness, perceptual luminance curve, glyph index,
-// foreground color, and ambient underlay into compact GPU-private grid textures.
-kernel void asciiCellCompute(
-    texture2d<float, access::sample> sourceTexture [[texture(0)]],
-    texture2d<float, access::write> cellColorGrid [[texture(1)]],
-    texture2d<float, access::write> cellMetaGrid [[texture(2)]],
-    constant ASCIIUniforms& uniforms [[buffer(0)]],
-    sampler sourceSampler [[sampler(0)]],
-    uint2 gid [[thread_position_in_grid]]
+static inline float3 sampleNV12(
+    texture2d_array<float, access::sample> yTex,
+    texture2d_array<float, access::sample> cbcrTex,
+    sampler s,
+    float2 uv,
+    uint slice
 ) {
-    uint gridW = cellColorGrid.get_width();
-    uint gridH = cellColorGrid.get_height();
-    if (gid.x >= gridW || gid.y >= gridH) {
-        return;
-    }
+    // Rec. 709 video-range (16..235 luma, 16..240 chroma) -> RGB
+    float y = (yTex.sample(s, uv, slice).r - 0.0627451) * 1.1643836;
+    float2 cbcr = (cbcrTex.sample(s, uv, slice).rg - 0.5019608) * 1.1383930;
+    float r = y + 1.5748 * cbcr.y;
+    float g = y - 0.187324 * cbcr.x - 0.468124 * cbcr.y;
+    float b = y + 1.8556 * cbcr.x;
+    return clamp(float3(r, g, b), 0.0, 1.0);
+}
 
-    float2 viewport = max(uniforms.viewportSize, float2(1.0, 1.0));
-    float2 cellSize = max(uniforms.cellSize, float2(1.0, 1.0));
+static inline half3 sampleNV12Half(
+    texture2d_array<half, access::sample> yTex,
+    texture2d_array<half, access::sample> cbcrTex,
+    sampler s,
+    float2 uv,
+    uint slice
+) {
+    half y = (yTex.sample(s, uv, slice).r - 0.06275h) * 1.16438h;
+    half2 cbcr = (cbcrTex.sample(s, uv, slice).rg - 0.50196h) * 1.13839h;
+    half r = y + 1.5748h * cbcr.y;
+    half g = y - 0.1873h * cbcr.x - 0.4681h * cbcr.y;
+    half b = y + 1.8556h * cbcr.x;
+    return clamp(half3(r, g, b), half3(0.0h), half3(1.0h));
+}
 
-    // Map local display cell UV into global multi-display span UV region.
-    float2 localScreenCellUV = ((float2(gid) + 0.5) * cellSize) / viewport;
-    float2 globalCellUV = uniforms.viewportRegion.xy + localScreenCellUV * uniforms.viewportRegion.zw;
-    float2 sourceUV = (globalCellUV - 0.5) * uniforms.uvScale + 0.5;
-
-    if (sourceUV.x < 0.0 || sourceUV.x > 1.0 || sourceUV.y < 0.0 || sourceUV.y > 1.0) {
-        cellColorGrid.write(float4(uniforms.backgroundColor.rgb, 0.0), gid);
-        cellMetaGrid.write(float4(uniforms.backgroundColor.rgb, 0.0), gid);
-        return;
-    }
-
-    // 2x2 sub-cell box filter scaled by the span region for flicker-free luminance.
-    float2 spanScale = uniforms.viewportRegion.zw * uniforms.uvScale;
-    float2 halfCellUV = (0.25 * cellSize / viewport) * spanScale;
-    float3 c0 = sourceTexture.sample(sourceSampler, clamp(sourceUV + float2(-halfCellUV.x, -halfCellUV.y), 0.0, 1.0)).rgb;
-    float3 c1 = sourceTexture.sample(sourceSampler, clamp(sourceUV + float2( halfCellUV.x, -halfCellUV.y), 0.0, 1.0)).rgb;
-    float3 c2 = sourceTexture.sample(sourceSampler, clamp(sourceUV + float2(-halfCellUV.x,  halfCellUV.y), 0.0, 1.0)).rgb;
-    float3 c3 = sourceTexture.sample(sourceSampler, clamp(sourceUV + float2( halfCellUV.x,  halfCellUV.y), 0.0, 1.0)).rgb;
-    float3 cellRGB = 0.25 * (c0 + c1 + c2 + c3);
-
+static inline void writeCellFromSamples(
+    float3 cellRGB,
+    float lL, float lR, float lU, float lD,
+    constant ASCIIUniforms& uniforms,
+    texture2d<float, access::write> cellColorGrid,
+    texture2d<float, access::write> cellMetaGrid,
+    uint2 gid
+) {
     float luma = clamp(luma709(cellRGB), 0.0, 1.0);
 
     // Local edge-contrast sharpening across neighboring cells for HD detail.
     float sharpness = uniforms.glyphInfo.y;
     if (sharpness > 0.001) {
-        float2 stepUV = (cellSize / viewport) * spanScale;
-        float lL = luma709(sourceTexture.sample(sourceSampler, clamp(sourceUV + float2(-stepUV.x, 0.0), 0.0, 1.0)).rgb);
-        float lR = luma709(sourceTexture.sample(sourceSampler, clamp(sourceUV + float2( stepUV.x, 0.0), 0.0, 1.0)).rgb);
-        float lU = luma709(sourceTexture.sample(sourceSampler, clamp(sourceUV + float2(0.0, -stepUV.y), 0.0, 1.0)).rgb);
-        float lD = luma709(sourceTexture.sample(sourceSampler, clamp(sourceUV + float2(0.0,  stepUV.y), 0.0, 1.0)).rgb);
         float neighborAvg = 0.25 * (lL + lR + lU + lD);
         luma = clamp(luma + sharpness * (luma - neighborAvg), 0.0, 1.0);
     }
@@ -161,7 +155,6 @@ kernel void asciiCellCompute(
     }
     tonedLuma = clamp(tonedLuma, 0.0, 1.0);
 
-    // Mode 3 = inverted luminance.
     if (uniforms.colorMode == 3u) {
         tonedLuma = 1.0 - tonedLuma;
     }
@@ -170,7 +163,6 @@ kernel void asciiCellCompute(
     float maxIndex = max(rampCount - 1.0, 0.0);
     float glyphIndex = clamp(round(tonedLuma * maxIndex), 0.0, maxIndex);
 
-    // Luma-preserving saturation boost & stroke-brightness compensation.
     float colorLuma = luma709(cellRGB);
     float3 vibrantColor = max(mix(float3(colorLuma), cellRGB, uniforms.saturation), float3(0.0));
     float3 glyphColor = applyStrokeLift(vibrantColor);
@@ -203,7 +195,6 @@ kernel void asciiCellCompute(
             break;
     }
 
-    // Apply exposure gain from brightness slider across all color modes.
     float exposureGain = max(0.10, 1.0 + uniforms.brightness * 0.75);
     foreground = foreground * exposureGain;
     ambientSource = ambientSource * exposureGain;
@@ -211,6 +202,143 @@ kernel void asciiCellCompute(
     float3 underlay = mix(uniforms.backgroundColor.rgb, ambientSource * 0.44, uniforms.backgroundBleed);
     cellColorGrid.write(float4(foreground, glyphIndex), gid);
     cellMetaGrid.write(float4(underlay, 1.0), gid);
+}
+
+static inline bool cellSourceBounds(
+    uint2 gid,
+    uint gridW,
+    uint gridH,
+    constant ASCIIUniforms& uniforms,
+    thread float2& sourceUV,
+    thread float2& halfCellUV,
+    thread float2& stepUV
+) {
+    if (gid.x >= gridW || gid.y >= gridH) {
+        return false;
+    }
+    float2 viewport = max(uniforms.viewportSize, float2(1.0, 1.0));
+    float2 cellSize = max(uniforms.cellSize, float2(1.0, 1.0));
+    float2 localScreenCellUV = ((float2(gid) + 0.5) * cellSize) / viewport;
+    float2 globalCellUV = uniforms.viewportRegion.xy + localScreenCellUV * uniforms.viewportRegion.zw;
+    sourceUV = (globalCellUV - 0.5) * uniforms.uvScale + 0.5;
+    if (sourceUV.x < 0.0 || sourceUV.x > 1.0 || sourceUV.y < 0.0 || sourceUV.y > 1.0) {
+        return false;
+    }
+    float2 spanScale = uniforms.viewportRegion.zw * uniforms.uvScale;
+    halfCellUV = (0.25 * cellSize / viewport) * spanScale;
+    stepUV = (cellSize / viewport) * spanScale;
+    return true;
+}
+
+// Pass 1A: Standard 2D texture (static photos, live video, streaming GIFs).
+kernel void asciiCellCompute(
+    texture2d<float, access::sample> sourceTexture [[texture(0)]],
+    texture2d<float, access::write> cellColorGrid [[texture(1)]],
+    texture2d<float, access::write> cellMetaGrid [[texture(2)]],
+    constant ASCIIUniforms& uniforms [[buffer(0)]],
+    sampler sourceSampler [[sampler(0)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    uint gridW = cellColorGrid.get_width();
+    uint gridH = cellColorGrid.get_height();
+    if (gid.x >= gridW || gid.y >= gridH) { return; }
+
+    float2 sourceUV, halfCellUV, stepUV;
+    if (!cellSourceBounds(gid, gridW, gridH, uniforms, sourceUV, halfCellUV, stepUV)) {
+        cellColorGrid.write(float4(uniforms.backgroundColor.rgb, 0.0), gid);
+        cellMetaGrid.write(float4(uniforms.backgroundColor.rgb, 0.0), gid);
+        return;
+    }
+
+    float3 c0 = sourceTexture.sample(sourceSampler, clamp(sourceUV + float2(-halfCellUV.x, -halfCellUV.y), 0.0, 1.0)).rgb;
+    float3 c1 = sourceTexture.sample(sourceSampler, clamp(sourceUV + float2( halfCellUV.x, -halfCellUV.y), 0.0, 1.0)).rgb;
+    float3 c2 = sourceTexture.sample(sourceSampler, clamp(sourceUV + float2(-halfCellUV.x,  halfCellUV.y), 0.0, 1.0)).rgb;
+    float3 c3 = sourceTexture.sample(sourceSampler, clamp(sourceUV + float2( halfCellUV.x,  halfCellUV.y), 0.0, 1.0)).rgb;
+    float3 cellRGB = 0.25 * (c0 + c1 + c2 + c3);
+
+    float lL = 0, lR = 0, lU = 0, lD = 0;
+    if (uniforms.glyphInfo.y > 0.001) {
+        lL = luma709(sourceTexture.sample(sourceSampler, clamp(sourceUV + float2(-stepUV.x, 0.0), 0.0, 1.0)).rgb);
+        lR = luma709(sourceTexture.sample(sourceSampler, clamp(sourceUV + float2( stepUV.x, 0.0), 0.0, 1.0)).rgb);
+        lU = luma709(sourceTexture.sample(sourceSampler, clamp(sourceUV + float2(0.0, -stepUV.y), 0.0, 1.0)).rgb);
+        lD = luma709(sourceTexture.sample(sourceSampler, clamp(sourceUV + float2(0.0,  stepUV.y), 0.0, 1.0)).rgb);
+    }
+    writeCellFromSamples(cellRGB, lL, lR, lU, lD, uniforms, cellColorGrid, cellMetaGrid, gid);
+}
+
+// Pass 1B: Compact NV12 2D-array RAM frame bank (1.5 B/px).
+kernel void asciiCellComputeNV12(
+    texture2d_array<float, access::sample> sourceY [[texture(0)]],
+    texture2d<float, access::write> cellColorGrid [[texture(1)]],
+    texture2d<float, access::write> cellMetaGrid [[texture(2)]],
+    texture2d_array<float, access::sample> sourceCbCr [[texture(3)]],
+    constant ASCIIUniforms& uniforms [[buffer(0)]],
+    constant uint& sliceIndex [[buffer(1)]],
+    sampler sourceSampler [[sampler(0)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    uint gridW = cellColorGrid.get_width();
+    uint gridH = cellColorGrid.get_height();
+    if (gid.x >= gridW || gid.y >= gridH) { return; }
+
+    float2 sourceUV, halfCellUV, stepUV;
+    if (!cellSourceBounds(gid, gridW, gridH, uniforms, sourceUV, halfCellUV, stepUV)) {
+        cellColorGrid.write(float4(uniforms.backgroundColor.rgb, 0.0), gid);
+        cellMetaGrid.write(float4(uniforms.backgroundColor.rgb, 0.0), gid);
+        return;
+    }
+
+    float3 c0 = sampleNV12(sourceY, sourceCbCr, sourceSampler, clamp(sourceUV + float2(-halfCellUV.x, -halfCellUV.y), 0.0, 1.0), sliceIndex);
+    float3 c1 = sampleNV12(sourceY, sourceCbCr, sourceSampler, clamp(sourceUV + float2( halfCellUV.x, -halfCellUV.y), 0.0, 1.0), sliceIndex);
+    float3 c2 = sampleNV12(sourceY, sourceCbCr, sourceSampler, clamp(sourceUV + float2(-halfCellUV.x,  halfCellUV.y), 0.0, 1.0), sliceIndex);
+    float3 c3 = sampleNV12(sourceY, sourceCbCr, sourceSampler, clamp(sourceUV + float2( halfCellUV.x,  halfCellUV.y), 0.0, 1.0), sliceIndex);
+    float3 cellRGB = 0.25 * (c0 + c1 + c2 + c3);
+
+    float lL = 0, lR = 0, lU = 0, lD = 0;
+    if (uniforms.glyphInfo.y > 0.001) {
+        lL = luma709(sampleNV12(sourceY, sourceCbCr, sourceSampler, clamp(sourceUV + float2(-stepUV.x, 0.0), 0.0, 1.0), sliceIndex));
+        lR = luma709(sampleNV12(sourceY, sourceCbCr, sourceSampler, clamp(sourceUV + float2( stepUV.x, 0.0), 0.0, 1.0), sliceIndex));
+        lU = luma709(sampleNV12(sourceY, sourceCbCr, sourceSampler, clamp(sourceUV + float2(0.0, -stepUV.y), 0.0, 1.0), sliceIndex));
+        lD = luma709(sampleNV12(sourceY, sourceCbCr, sourceSampler, clamp(sourceUV + float2(0.0,  stepUV.y), 0.0, 1.0), sliceIndex));
+    }
+    writeCellFromSamples(cellRGB, lL, lR, lU, lD, uniforms, cellColorGrid, cellMetaGrid, gid);
+}
+
+// Pass 1C: RGBA8 2D-array RAM frame bank (GIFs).
+kernel void asciiCellComputeArray(
+    texture2d_array<float, access::sample> sourceArray [[texture(0)]],
+    texture2d<float, access::write> cellColorGrid [[texture(1)]],
+    texture2d<float, access::write> cellMetaGrid [[texture(2)]],
+    constant ASCIIUniforms& uniforms [[buffer(0)]],
+    constant uint& sliceIndex [[buffer(1)]],
+    sampler sourceSampler [[sampler(0)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    uint gridW = cellColorGrid.get_width();
+    uint gridH = cellColorGrid.get_height();
+    if (gid.x >= gridW || gid.y >= gridH) { return; }
+
+    float2 sourceUV, halfCellUV, stepUV;
+    if (!cellSourceBounds(gid, gridW, gridH, uniforms, sourceUV, halfCellUV, stepUV)) {
+        cellColorGrid.write(float4(uniforms.backgroundColor.rgb, 0.0), gid);
+        cellMetaGrid.write(float4(uniforms.backgroundColor.rgb, 0.0), gid);
+        return;
+    }
+
+    float3 c0 = sourceArray.sample(sourceSampler, clamp(sourceUV + float2(-halfCellUV.x, -halfCellUV.y), 0.0, 1.0), sliceIndex).rgb;
+    float3 c1 = sourceArray.sample(sourceSampler, clamp(sourceUV + float2( halfCellUV.x, -halfCellUV.y), 0.0, 1.0), sliceIndex).rgb;
+    float3 c2 = sourceArray.sample(sourceSampler, clamp(sourceUV + float2(-halfCellUV.x,  halfCellUV.y), 0.0, 1.0), sliceIndex).rgb;
+    float3 c3 = sourceArray.sample(sourceSampler, clamp(sourceUV + float2( halfCellUV.x,  halfCellUV.y), 0.0, 1.0), sliceIndex).rgb;
+    float3 cellRGB = 0.25 * (c0 + c1 + c2 + c3);
+
+    float lL = 0, lR = 0, lU = 0, lD = 0;
+    if (uniforms.glyphInfo.y > 0.001) {
+        lL = luma709(sourceArray.sample(sourceSampler, clamp(sourceUV + float2(-stepUV.x, 0.0), 0.0, 1.0), sliceIndex).rgb);
+        lR = luma709(sourceArray.sample(sourceSampler, clamp(sourceUV + float2( stepUV.x, 0.0), 0.0, 1.0), sliceIndex).rgb);
+        lU = luma709(sourceArray.sample(sourceSampler, clamp(sourceUV + float2(0.0, -stepUV.y), 0.0, 1.0), sliceIndex).rgb);
+        lD = luma709(sourceArray.sample(sourceSampler, clamp(sourceUV + float2(0.0,  stepUV.y), 0.0, 1.0), sliceIndex).rgb);
+    }
+    writeCellFromSamples(cellRGB, lL, lR, lU, lD, uniforms, cellColorGrid, cellMetaGrid, gid);
 }
 
 static inline half3 applyStrokeLiftHalf(half3 vibrantColor) {
@@ -222,7 +350,21 @@ static inline half3 applyStrokeLiftHalf(half3 vibrantColor) {
     return (vibrantColor / maxCh) * mix(maxCh, lifted, 0.90h);
 }
 
-// Pass 2: Lightweight per-pixel glyph composite using precomputed cell grids and FP16 color math.
+static inline float4 applyPerPixelTint(
+    half3 baseForeground,
+    half3 underlay,
+    half glyphAlpha,
+    half3 pixelRGB,
+    constant ASCIIUniforms& uniforms
+) {
+    half pLuma = dot(pixelRGB, half3(0.2126h, 0.7152h, 0.0722h));
+    half3 pVibrant = max(mix(half3(pLuma), pixelRGB, half(uniforms.saturation)), half3(0.0h));
+    half exposureGain = max(0.10h, half(1.0 + uniforms.brightness * 0.75));
+    half3 foreground = mix(baseForeground, applyStrokeLiftHalf(pVibrant) * exposureGain, 0.75h);
+    return float4(float3(mix(underlay, foreground, glyphAlpha)), 1.0);
+}
+
+// Pass 2A: Standard 2D texture fragment composite.
 fragment float4 asciiFragment(
     VertexOut in [[stage_in]],
     texture2d<half, access::sample> sourceTexture [[texture(0)]],
@@ -234,35 +376,92 @@ fragment float4 asciiFragment(
     sampler glyphSampler [[sampler(1)]]
 ) {
     float2 viewport = max(uniforms.viewportSize, float2(1.0, 1.0));
-    float2 pixelPos = in.uv * viewport;
-    float2 cellSize = max(uniforms.cellSize, float2(1.0, 1.0));
-    float2 cellPos = pixelPos / cellSize;
+    float2 cellPos = (in.uv * viewport) / max(uniforms.cellSize, float2(1.0, 1.0));
     uint2 cellCoord = uint2(clamp(floor(cellPos), float2(0.0), float2(float(cellColorGrid.get_width() - 1), float(cellColorGrid.get_height() - 1))));
     float2 localUV = fract(cellPos);
 
     half4 meta = cellMetaGrid.read(cellCoord);
-    if (meta.a < 0.5h) {
-        return float4(uniforms.backgroundColor.rgb, 1.0);
-    }
+    if (meta.a < 0.5h) { return float4(uniforms.backgroundColor.rgb, 1.0); }
 
     half4 cellColor = cellColorGrid.read(cellCoord);
     uint glyphIndex = uint(max(0.0h, round(cellColor.a)));
     half glyphAlpha = glyphAtlas.sample(glyphSampler, localUV, glyphIndex).r;
-    if (glyphAlpha <= 0.004h) {
-        return float4(float3(meta.rgb), 1.0);
-    }
+    if (glyphAlpha <= 0.004h) { return float4(float3(meta.rgb), 1.0); }
 
-    half3 foreground = cellColor.rgb;
     if (uniforms.perPixelColor == 1u && uniforms.colorMode == 2u) {
         float2 globalPixelUV = uniforms.viewportRegion.xy + in.uv * uniforms.viewportRegion.zw;
         float2 pixelSourceUV = clamp((globalPixelUV - 0.5) * uniforms.uvScale + 0.5, 0.0, 1.0);
         half3 pixelRGB = sourceTexture.sample(sourceSampler, pixelSourceUV).rgb;
-        half pLuma = dot(pixelRGB, half3(0.2126h, 0.7152h, 0.0722h));
-        half3 pVibrant = max(mix(half3(pLuma), pixelRGB, half(uniforms.saturation)), half3(0.0h));
-        half exposureGain = max(0.10h, half(1.0 + uniforms.brightness * 0.75));
-        foreground = mix(foreground, applyStrokeLiftHalf(pVibrant) * exposureGain, 0.75h);
+        return applyPerPixelTint(cellColor.rgb, meta.rgb, glyphAlpha, pixelRGB, uniforms);
     }
+    return float4(float3(mix(meta.rgb, cellColor.rgb, glyphAlpha)), 1.0);
+}
 
-    half3 finalRGB = mix(meta.rgb, foreground, glyphAlpha);
-    return float4(float3(finalRGB), 1.0);
+// Pass 2B: NV12 2D-array RAM frame bank fragment composite.
+fragment float4 asciiFragmentNV12(
+    VertexOut in [[stage_in]],
+    texture2d_array<half, access::sample> sourceY [[texture(0)]],
+    texture2d_array<half, access::sample> glyphAtlas [[texture(1)]],
+    texture2d<half, access::read> cellColorGrid [[texture(2)]],
+    texture2d<half, access::read> cellMetaGrid [[texture(3)]],
+    texture2d_array<half, access::sample> sourceCbCr [[texture(4)]],
+    constant ASCIIUniforms& uniforms [[buffer(0)]],
+    constant uint& sliceIndex [[buffer(1)]],
+    sampler sourceSampler [[sampler(0)]],
+    sampler glyphSampler [[sampler(1)]]
+) {
+    float2 viewport = max(uniforms.viewportSize, float2(1.0, 1.0));
+    float2 cellPos = (in.uv * viewport) / max(uniforms.cellSize, float2(1.0, 1.0));
+    uint2 cellCoord = uint2(clamp(floor(cellPos), float2(0.0), float2(float(cellColorGrid.get_width() - 1), float(cellColorGrid.get_height() - 1))));
+    float2 localUV = fract(cellPos);
+
+    half4 meta = cellMetaGrid.read(cellCoord);
+    if (meta.a < 0.5h) { return float4(uniforms.backgroundColor.rgb, 1.0); }
+
+    half4 cellColor = cellColorGrid.read(cellCoord);
+    uint glyphIndex = uint(max(0.0h, round(cellColor.a)));
+    half glyphAlpha = glyphAtlas.sample(glyphSampler, localUV, glyphIndex).r;
+    if (glyphAlpha <= 0.004h) { return float4(float3(meta.rgb), 1.0); }
+
+    if (uniforms.perPixelColor == 1u && uniforms.colorMode == 2u) {
+        float2 globalPixelUV = uniforms.viewportRegion.xy + in.uv * uniforms.viewportRegion.zw;
+        float2 pixelSourceUV = clamp((globalPixelUV - 0.5) * uniforms.uvScale + 0.5, 0.0, 1.0);
+        half3 pixelRGB = sampleNV12Half(sourceY, sourceCbCr, sourceSampler, pixelSourceUV, sliceIndex);
+        return applyPerPixelTint(cellColor.rgb, meta.rgb, glyphAlpha, pixelRGB, uniforms);
+    }
+    return float4(float3(mix(meta.rgb, cellColor.rgb, glyphAlpha)), 1.0);
+}
+
+// Pass 2C: RGBA8 2D-array RAM frame bank fragment composite (GIFs).
+fragment float4 asciiFragmentArray(
+    VertexOut in [[stage_in]],
+    texture2d_array<half, access::sample> sourceArray [[texture(0)]],
+    texture2d_array<half, access::sample> glyphAtlas [[texture(1)]],
+    texture2d<half, access::read> cellColorGrid [[texture(2)]],
+    texture2d<half, access::read> cellMetaGrid [[texture(3)]],
+    constant ASCIIUniforms& uniforms [[buffer(0)]],
+    constant uint& sliceIndex [[buffer(1)]],
+    sampler sourceSampler [[sampler(0)]],
+    sampler glyphSampler [[sampler(1)]]
+) {
+    float2 viewport = max(uniforms.viewportSize, float2(1.0, 1.0));
+    float2 cellPos = (in.uv * viewport) / max(uniforms.cellSize, float2(1.0, 1.0));
+    uint2 cellCoord = uint2(clamp(floor(cellPos), float2(0.0), float2(float(cellColorGrid.get_width() - 1), float(cellColorGrid.get_height() - 1))));
+    float2 localUV = fract(cellPos);
+
+    half4 meta = cellMetaGrid.read(cellCoord);
+    if (meta.a < 0.5h) { return float4(uniforms.backgroundColor.rgb, 1.0); }
+
+    half4 cellColor = cellColorGrid.read(cellCoord);
+    uint glyphIndex = uint(max(0.0h, round(cellColor.a)));
+    half glyphAlpha = glyphAtlas.sample(glyphSampler, localUV, glyphIndex).r;
+    if (glyphAlpha <= 0.004h) { return float4(float3(meta.rgb), 1.0); }
+
+    if (uniforms.perPixelColor == 1u && uniforms.colorMode == 2u) {
+        float2 globalPixelUV = uniforms.viewportRegion.xy + in.uv * uniforms.viewportRegion.zw;
+        float2 pixelSourceUV = clamp((globalPixelUV - 0.5) * uniforms.uvScale + 0.5, 0.0, 1.0);
+        half3 pixelRGB = sourceArray.sample(sourceSampler, pixelSourceUV, sliceIndex).rgb;
+        return applyPerPixelTint(cellColor.rgb, meta.rgb, glyphAlpha, pixelRGB, uniforms);
+    }
+    return float4(float3(mix(meta.rgb, cellColor.rgb, glyphAlpha)), 1.0);
 }

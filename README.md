@@ -100,7 +100,17 @@ docs/                                  # Shared engineering journal & architectu
 
 ---
 
-## Getting Started
+## Download & Install (`.dmg`)
+
+1. Download **`Floating-Char-1.6.0.dmg`** from [GitHub Releases](https://github.com/JuhilKBhatt/Floating-Char/releases).
+2. Open the `.dmg` and drag **Floating-Char.app** into **Applications**.
+3. Launch **Floating-Char** from Applications (appears in the top menu bar).
+
+> **First-launch note (ad-hoc signed build):** If macOS says the developer cannot be verified, open **System Settings → Privacy & Security** and click **Open Anyway** (or run `xattr -cr /Applications/Floating-Char.app`).
+
+---
+
+## Build from Source & Package `.app` / `.dmg`
 
 ```bash
 # Clone the repository
@@ -110,13 +120,14 @@ cd Floating-Char
 # Build and run the full automated test suite (42 tests)
 swift build && swift test
 
-# Run the menu bar desktop wallpaper app (debug)
+# Run the menu bar desktop wallpaper app directly
 swift run FloatingCharApp
 
-# Build an optimized release binary
-swift build -c release
-./.build/release/FloatingCharApp
+# Package standalone Floating-Char.app and Floating-Char-<version>.dmg into dist/
+./scripts/build-dmg.sh
 ```
+
+> To sign with a Developer ID certificate instead of ad-hoc signing, pass `CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./scripts/build-dmg.sh`.
 
 ### Lock Screen Note
 

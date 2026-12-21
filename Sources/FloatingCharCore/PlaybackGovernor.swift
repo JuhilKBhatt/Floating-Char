@@ -134,7 +134,7 @@ public struct PlaybackGovernor: Equatable, Sendable {
 
 /// Pure geometric occlusion calculator using screen and window rectangles.
 public enum OcclusionCalculator {
-    public static let defaultThreshold: Double = 0.95
+    public static let defaultThreshold: Double = 0.85
 
     /// Computes the fraction [0, 1] of `screenFrame` covered by the union/bounding coverage
     /// of the supplied on-screen window frames. Uses exact grid/strip decomposition (sweep-line

@@ -662,4 +662,34 @@ struct FloatingCharShellTests {
         #expect(appliedURLs.last == originalURL)
         #expect(store.loadOriginalWallpaperPaths()["TEST-DISPLAY-UUID"] == nil)
     }
+
+    @Test("OcclusionWindowFilter converts AppKit visibleFrame to Quartz bounds and detects tiled dual-monitor coverage")
+    func quartzVisibleFrameOcclusionDetection() {
+        let primaryHeight: CGFloat = 1440
+        // Primary 3440x1440 with 31px menu bar + 95px Dock -> visibleFrame height 1314 at y=95
+        let primaryVisible = OcclusionWindowFilter.quartzVisibleBounds(
+            visibleFrame: CGRect(x: 0, y: 95, width: 3440, height: 1314),
+            primaryScreenHeight: primaryHeight
+        )
+        #expect(primaryVisible == CGRect(x: 0, y: 31, width: 3440, height: 1314))
+
+        // Secondary 1540x720 positioned below primary with 31px menu bar -> y = 1440 - (-31) = 1471
+        let secondaryVisible = OcclusionWindowFilter.quartzVisibleBounds(
+            visibleFrame: CGRect(x: 944, y: -720, width: 1540, height: 689),
+            primaryScreenHeight: primaryHeight
+        )
+        #expect(secondaryVisible == CGRect(x: 944, y: 1471, width: 1540, height: 689))
+
+        let records: [WindowInfoRecord] = [
+            WindowInfoRecord(ownerPID: 53096, layer: 0, alpha: 1.0, bounds: CGRect(x: 0, y: 31, width: 2100, height: 1314)),
+            WindowInfoRecord(ownerPID: 53096, layer: 0, alpha: 1.0, bounds: CGRect(x: 2101, y: 31, width: 1244, height: 1314)),
+            WindowInfoRecord(ownerPID: 53096, layer: 0, alpha: 1.0, bounds: CGRect(x: 944, y: 1471, width: 1540, height: 689))
+        ]
+        let occluded = OcclusionWindowFilter.occludedDisplayIDs(
+            displayBounds: [3: primaryVisible, 2: secondaryVisible],
+            records: records,
+            ownPID: 999
+        )
+        #expect(occluded == [2, 3])
+    }
 }

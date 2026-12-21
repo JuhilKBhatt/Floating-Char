@@ -109,6 +109,47 @@ struct SettingsAndDiagnosticsView: View {
             }
 
             InsetGroupCard {
+                SectionHeaderLabel(title: "System & Lock Screen", systemImage: "lock.display")
+
+                HStack {
+                    Toggle("Launch at Login", isOn: launchAtLoginBinding)
+                        .font(.system(size: 12))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                    Spacer()
+                    Text(coordinator.launchAtLoginBackendLabel)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+
+                Divider()
+
+                Toggle("Sync Lock Screen & Startup", isOn: $coordinator.config.syncLockScreenWallpaper)
+                    .font(.system(size: 12))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+
+                HStack {
+                    Text(coordinator.lockScreenSyncStatus)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        coordinator.syncLockScreenWallpapersNow()
+                    } label: {
+                        Text(coordinator.isSyncingLockScreen ? "Syncing…" : "Sync Now")
+                    }
+                    .controlSize(.mini)
+                    .disabled(coordinator.currentMediaURL == nil || coordinator.isSyncingLockScreen)
+                }
+
+                Text("macOS hides live app windows on the Lock Screen and during boot. Syncing writes a crisp ASCII snapshot to your system wallpaper so it stays visible while locked and at startup.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            InsetGroupCard {
                 HStack(spacing: 12) {
                     FloatingCharLogoView(size: 40)
                     VStack(alignment: .leading, spacing: 2) {
@@ -222,6 +263,13 @@ struct SettingsAndDiagnosticsView: View {
         .tint(isActive ? Color.accentColor : Color.secondary)
         .controlSize(.mini)
         .frame(maxWidth: .infinity)
+    }
+
+    private var launchAtLoginBinding: Binding<Bool> {
+        Binding(
+            get: { coordinator.launchAtLoginEnabled },
+            set: { coordinator.setLaunchAtLogin($0) }
+        )
     }
 
     private var ramCacheBudgetBinding: Binding<Int> {

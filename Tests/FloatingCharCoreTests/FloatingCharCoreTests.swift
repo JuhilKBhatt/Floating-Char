@@ -90,6 +90,7 @@ struct FloatingCharCoreTests {
         #expect(decoded.perPixelColor == true)
         #expect(decoded.fontName == "Monaco")
         #expect(decoded.pauseOnLowPower == true)
+        #expect(decoded.syncLockScreenWallpaper == true)
     }
 
     // MARK: - ASCIIGridCalculator
@@ -272,8 +273,9 @@ struct FloatingCharCoreTests {
     func highRefreshBrightnessAndSpanLayout() throws {
         #expect(ASCIIVisualConfig.fpsRange == 1...120)
         #expect(ASCIIVisualConfig.brightnessRange == -1.0...1.5)
-        #expect(AppVersion.marketing == "1.4.1")
+        #expect(AppVersion.marketing == "1.5.0")
         #expect(ASCIIVisualConfig.defaultMaxFPS == 30)
+        #expect(ASCIIVisualConfig().syncLockScreenWallpaper == true)
         #expect(ASCIIVisualConfig().ramCacheBudgetMB == RAMFrameBankPlanner.defaultBudgetMB)
 
         var cfg = ASCIIVisualConfig(brightness: 1.2, maxFPS: 120)

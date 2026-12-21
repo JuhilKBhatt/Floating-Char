@@ -534,4 +534,132 @@ struct FloatingCharShellTests {
         inspectorHosting.layoutSubtreeIfNeeded()
         #expect(inspectorHosting.fittingSize.height >= 496)
     }
+
+    @Test("LaunchAtLoginManager writes, verifies, and removes a standalone LaunchAgent plist")
+    func launchAtLoginLaunchAgentLifecycle() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FloatingCharLaunchAgent-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let manager = LaunchAtLoginManager(
+            launchAgentsDirectory: dir,
+            executablePath: "/Applications/FloatingCharApp",
+            isAppBundle: false
+        )
+        #expect(manager.backendLabel == "LaunchAgent")
+        #expect(manager.isEnabled == false)
+
+        try manager.setEnabled(true)
+        #expect(manager.isEnabled == true)
+
+        let data = try Data(contentsOf: manager.plistURL)
+        let plist = try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        #expect(plist["Label"] as? String == LaunchAtLoginManager.agentLabel)
+        #expect(plist["ProgramArguments"] as? [String] == ["/Applications/FloatingCharApp"])
+        #expect(plist["RunAtLoad"] as? Bool == true)
+
+        try manager.setEnabled(false)
+        #expect(manager.isEnabled == false)
+        #expect(!FileManager.default.fileExists(atPath: manager.plistURL.path))
+    }
+
+    @Test("LockScreenWallpaperSync renders valid Display P3 PNGs, rotates filenames, saves & restores originals")
+    @MainActor
+    func lockScreenWallpaperSyncSnapshotRotationAndRestore() async throws {
+        let suiteName = "FloatingCharLockSync-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FloatingCharLockSyncDir-\(UUID().uuidString)", isDirectory: true)
+        let storageDir = tempRoot.appendingPathComponent("LockScreen", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        // Create a dummy original macOS wallpaper file so restoreOriginalWallpapers sees it exists.
+        let originalURL = tempRoot.appendingPathComponent("original-wallpaper.png")
+        try Data("orig".utf8).write(to: originalURL)
+
+        var appliedURLs: [URL] = []
+        let store = AppSettingsStore(defaults: defaults)
+        let syncer = LockScreenWallpaperSync(
+            settingsStore: store,
+            storageDirectory: storageDir,
+            readCurrentWallpaper: { _ in originalURL },
+            applyWallpaper: { url, _ in appliedURLs.append(url) }
+        )
+
+        let renderer = try ASCIIRenderer()
+        let srcDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 16, height: 16, mipmapped: false)
+        srcDesc.usage = [.shaderRead]
+        srcDesc.storageMode = .shared
+        let source = try #require(renderer.device.makeTexture(descriptor: srcDesc))
+        var redBytes = [UInt8](repeating: 255, count: 16 * 16 * 4)
+        for i in stride(from: 0, to: redBytes.count, by: 4) {
+            redBytes[i] = 255; redBytes[i + 1] = 20; redBytes[i + 2] = 20; redBytes[i + 3] = 255
+        }
+        source.replace(region: MTLRegionMake2D(0, 0, 16, 16), mipmapLevel: 0, withBytes: redBytes, bytesPerRow: 16 * 4)
+
+        let display = DisplayDescriptor(
+            displayID: 1,
+            uuid: "TEST-DISPLAY-UUID",
+            name: "Test Display",
+            frame: CGRect(x: 0, y: 0, width: 128, height: 128),
+            backingScaleFactor: 1.0,
+            isMain: true
+        )
+        let config = ASCIIVisualConfig(ramp: .blocks, cellWidth: 10, colorMode: .tinted, tintColor: .coralRed, backgroundColor: .black, backgroundBleed: 0)
+
+        let synced1 = try await syncer.sync(
+            displays: [display],
+            payloadForDisplay: { _ in DisplayDrawPayload(sourceTexture: source) },
+            renderer: renderer,
+            config: config
+        )
+        #expect(synced1 == 1)
+        let firstURL = try #require(appliedURLs.last)
+        #expect(FileManager.default.fileExists(atPath: firstURL.path))
+        #expect(store.loadOriginalWallpaperPaths()["TEST-DISPLAY-UUID"] == originalURL.standardizedFileURL.path)
+
+        // Verify encoded PNG preserves red/blue channel order (no BGRA <-> RGBA swap).
+        let imgSource = try #require(CGImageSourceCreateWithURL(firstURL as CFURL, nil))
+        let cgImage = try #require(CGImageSourceCreateImageAtIndex(imgSource, 0, nil))
+        var rgba = [UInt8](repeating: 0, count: cgImage.width * cgImage.height * 4)
+        let ctx = try #require(CGContext(
+            data: &rgba,
+            width: cgImage.width,
+            height: cgImage.height,
+            bitsPerComponent: 8,
+            bytesPerRow: cgImage.width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ))
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
+        var maxR: UInt8 = 0
+        var maxB: UInt8 = 0
+        for i in stride(from: 0, to: rgba.count, by: 4) {
+            if rgba[i] > maxR { maxR = rgba[i] }
+            if rgba[i + 2] > maxB { maxB = rgba[i + 2] }
+        }
+        #expect(maxR > 180)
+        #expect(maxB < 120)
+
+        // Second sync rotates to a new filename and cleans up the old PNG.
+        let synced2 = try await syncer.sync(
+            displays: [display],
+            payloadForDisplay: { _ in DisplayDrawPayload(sourceTexture: source) },
+            renderer: renderer,
+            config: config
+        )
+        #expect(synced2 == 1)
+        let secondURL = try #require(appliedURLs.last)
+        #expect(secondURL != firstURL)
+        #expect(!FileManager.default.fileExists(atPath: firstURL.path))
+        #expect(FileManager.default.fileExists(atPath: secondURL.path))
+
+        // Restore brings back the saved original wallpaper URL and clears saved path.
+        syncer.restoreOriginalWallpapers(displays: [display])
+        #expect(appliedURLs.last == originalURL)
+        #expect(store.loadOriginalWallpaperPaths()["TEST-DISPLAY-UUID"] == nil)
+    }
 }

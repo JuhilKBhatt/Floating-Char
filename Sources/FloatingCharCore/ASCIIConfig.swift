@@ -269,6 +269,7 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
         didSet { maxFPS = maxFPS.clamped(to: Self.fpsRange) }
     }
     public var pauseOnLowPower: Bool
+    public var syncLockScreenWallpaper: Bool
     public var ramCacheBudgetMB: Int {
         didSet { ramCacheBudgetMB = ramCacheBudgetMB.clamped(to: RAMFrameBankPlanner.budgetRangeMB) }
     }
@@ -292,6 +293,7 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
         perPixelColor: Bool = true,
         maxFPS: Double = defaultMaxFPS,
         pauseOnLowPower: Bool = false,
+        syncLockScreenWallpaper: Bool = true,
         ramCacheBudgetMB: Int = RAMFrameBankPlanner.defaultBudgetMB,
         fontName: String = "Menlo-Regular"
     ) {
@@ -316,6 +318,7 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
         self.perPixelColor = perPixelColor
         self.maxFPS = maxFPS.clamped(to: Self.fpsRange)
         self.pauseOnLowPower = pauseOnLowPower
+        self.syncLockScreenWallpaper = syncLockScreenWallpaper
         self.ramCacheBudgetMB = ramCacheBudgetMB.clamped(to: RAMFrameBankPlanner.budgetRangeMB)
         self.fontName = fontName.isEmpty ? "Menlo-Regular" : fontName
     }
@@ -341,6 +344,7 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
             perPixelColor: try container.decodeIfPresent(Bool.self, forKey: .perPixelColor) ?? d.perPixelColor,
             maxFPS: try container.decodeIfPresent(Double.self, forKey: .maxFPS) ?? d.maxFPS,
             pauseOnLowPower: try container.decodeIfPresent(Bool.self, forKey: .pauseOnLowPower) ?? d.pauseOnLowPower,
+            syncLockScreenWallpaper: try container.decodeIfPresent(Bool.self, forKey: .syncLockScreenWallpaper) ?? d.syncLockScreenWallpaper,
             ramCacheBudgetMB: try container.decodeIfPresent(Int.self, forKey: .ramCacheBudgetMB) ?? d.ramCacheBudgetMB,
             fontName: try container.decodeIfPresent(String.self, forKey: .fontName) ?? d.fontName
         )

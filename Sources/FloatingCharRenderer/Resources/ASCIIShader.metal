@@ -105,9 +105,9 @@ static inline float3 sampleNV12(
     float2 uv,
     uint slice
 ) {
-    // Rec. 709 video-range (16..235 luma, 16..240 chroma) -> RGB
-    float y = (yTex.sample(s, uv, slice).r - 0.0627451) * 1.1643836;
-    float2 cbcr = (cbcrTex.sample(s, uv, slice).rg - 0.5019608) * 1.1383930;
+    // Rec. 709 full-range (0..255 luma & chroma) -> RGB
+    float y = yTex.sample(s, uv, slice).r;
+    float2 cbcr = cbcrTex.sample(s, uv, slice).rg - 0.5019608;
     float r = y + 1.5748 * cbcr.y;
     float g = y - 0.187324 * cbcr.x - 0.468124 * cbcr.y;
     float b = y + 1.8556 * cbcr.x;
@@ -121,8 +121,8 @@ static inline half3 sampleNV12Half(
     float2 uv,
     uint slice
 ) {
-    half y = (yTex.sample(s, uv, slice).r - 0.06275h) * 1.16438h;
-    half2 cbcr = (cbcrTex.sample(s, uv, slice).rg - 0.50196h) * 1.13839h;
+    half y = yTex.sample(s, uv, slice).r;
+    half2 cbcr = cbcrTex.sample(s, uv, slice).rg - 0.50196h;
     half r = y + 1.5748h * cbcr.y;
     half g = y - 0.1873h * cbcr.x - 0.4681h * cbcr.y;
     half b = y + 1.8556h * cbcr.x;

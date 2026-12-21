@@ -86,6 +86,7 @@ private final class MediaSession {
                 sourceTexture: ramBank.primaryTexture,
                 chromaTexture: ramBank.chromaTexture,
                 sliceIndex: ramBank.sliceIndex(at: ramFrameIndex),
+                sourceDisplaySize: ramBank.displayAspectSize,
                 viewportRegion: viewportRegion,
                 framingViewportSize: framingViewportSize
             )

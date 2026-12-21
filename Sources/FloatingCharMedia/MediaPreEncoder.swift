@@ -72,10 +72,15 @@ public enum MediaPreEncoder {
         }
 
         let outputSettings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
             kCVPixelBufferWidthKey as String: plan.width,
             kCVPixelBufferHeightKey as String: plan.height,
-            kCVPixelBufferMetalCompatibilityKey as String: true
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+            ]
         ]
 
         let output: AVAssetReaderOutput
@@ -269,6 +274,7 @@ public enum MediaPreEncoder {
             frameDurations: frameDurations,
             nativeFPS: plan.effectiveFPS,
             frameSize: CGSize(width: plan.width, height: plan.height),
+            displayAspectSize: CGSize(width: uprightWidth, height: uprightHeight),
             memoryBytes: allocatedBytes
         )
     }

@@ -4,7 +4,7 @@
 
 Built with **Swift 6**, **Metal**, **SwiftUI**, and **AppKit** — zero external dependencies, strict **< 200 MB RAM** footprint, and low CPU/battery impact.
 
-![Version](https://img.shields.io/badge/version-1.6.0-blue)
+![Version](https://img.shields.io/badge/version-1.6.1-blue)
 ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-6.0-orange)
 ![License](https://img.shields.io/badge/license-Apache%202.0-green)
@@ -45,10 +45,9 @@ Measured in release mode on Apple Silicon with a dual-display setup (`3440×1440
 | :--- | :--- | :--- |
 | Baseline (`NSApp` + renderer + 2 windows) | — | **10.3 MB** |
 | Static 4K photo (`DeadBeauty.jpg`, 2 displays) | `1600×900` | **70.3 MB** |
-| `Dreamy #pitstop.mov` (720p30, 22s) @ `48M` default | `34.9 MB` (`662f @ 256×144`) | **138.1 MB** |
-| `Dreamy #pitstop.mov` (720p30, 22s) @ `64M` max | `54.5 MB` (`662f @ 320×180`) | **181.2 MB** |
-| `lost-signal-moewalls-com.mp4` (4K60, 25s) @ `48M` default | `39.3 MB` (`746f @ 256×144`) | **146.0 MB** |
-| `lost-signal-moewalls-com.mp4` (4K60, 25s) @ `64M` max | `61.5 MB` (`746f @ 320×180`) | **195.8 MB** |
+| `Dreamy #pitstop.mov` (720p30, 22s) @ `48M` default | `42.9 MB` (`662f @ 384×118`) | **140.1 MB** |
+| `lost-signal-moewalls-com.mp4` (4K60, 25s) @ `48M` default | `33.5 MB` (`746f @ 320×98`) | **145.7 MB** |
+| `lost-signal-moewalls-com.mp4` (4K60, 25s) @ `64M` max | `48.4 MB` (`746f @ 384×118`) | **146.7 MB** |
 
 During steady-state video replay (`2560×1440` 10-bit Display P3 @ `30 FPS`, `cellWidth = 7.0`), GPU frame time measured **0.55–0.68 ms/frame** with single-core CPU around **1.7–2.5%** and **zero active video decoder process** (`VTDecoderXPCService` shut down).
 
@@ -102,7 +101,7 @@ docs/                                  # Shared engineering journal & architectu
 
 ## Download & Install (`.dmg`)
 
-1. Download **`Floating-Char-1.6.0.dmg`** from [GitHub Releases](https://github.com/JuhilKBhatt/Floating-Char/releases).
+1. Download **`Floating-Char-1.6.1.dmg`** from [GitHub Releases](https://github.com/JuhilKBhatt/Floating-Char/releases).
 2. Open the `.dmg` and drag **Floating-Char.app** into **Applications**.
 3. Launch **Floating-Char** from Applications (appears in the top menu bar).
 

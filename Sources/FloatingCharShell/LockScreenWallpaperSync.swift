@@ -135,6 +135,7 @@ public final class LockScreenWallpaperSync {
                     sourceTexture: payload.sourceTexture,
                     chromaTexture: payload.chromaTexture,
                     sliceIndex: payload.sliceIndex,
+                    sourceDisplaySize: payload.sourceDisplaySize,
                     outputSize: CGSize(width: targetW, height: targetH),
                     backingScaleFactor: effectiveScale,
                     pixelFormat: .bgra8Unorm,

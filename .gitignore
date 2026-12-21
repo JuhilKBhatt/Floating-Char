@@ -45,6 +45,10 @@ xcuserdata/
 *.dSYM.zip
 *.dSYM
 
+# Packaged app bundles & installers (attach to GitHub Releases)
+dist/
+*.dmg
+
 # Local test media fixtures (keep README tracked, ignore dropped media)
 Tests/Fixtures/*
 !Tests/Fixtures/README.md

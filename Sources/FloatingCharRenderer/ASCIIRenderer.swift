@@ -55,6 +55,22 @@ public final class ASCIIRenderer {
         }
     }
 
+    /// Resolves `ASCIIShader.metal` safely both inside a standalone `.app` bundle
+    /// (`Contents/Resources/`) and when executed directly via SwiftPM (`Bundle.module`).
+    static func locateShaderURL() -> URL? {
+        if let resourceURL = Bundle.main.resourceURL {
+            let candidates = [
+                resourceURL.appendingPathComponent("ASCIIShader.metal"),
+                resourceURL.appendingPathComponent("FloatingChar_FloatingCharRenderer.bundle/Contents/Resources/ASCIIShader.metal"),
+                resourceURL.appendingPathComponent("FloatingChar_FloatingCharRenderer.bundle/ASCIIShader.metal")
+            ]
+            for url in candidates where FileManager.default.fileExists(atPath: url.path) {
+                return url
+            }
+        }
+        return Bundle.module.url(forResource: "ASCIIShader", withExtension: "metal")
+    }
+
     public init(device: MTLDevice? = MTLCreateSystemDefaultDevice()) throws {
         guard let resolvedDevice = device else {
             throw RendererError.metalDeviceUnavailable
@@ -62,7 +78,7 @@ public final class ASCIIRenderer {
         guard let queue = resolvedDevice.makeCommandQueue() else {
             throw RendererError.pipelineCreationFailed("Failed to create MTLCommandQueue")
         }
-        guard let shaderURL = Bundle.module.url(forResource: "ASCIIShader", withExtension: "metal") else {
+        guard let shaderURL = Self.locateShaderURL() else {
             throw RendererError.shaderResourceMissing
         }
 

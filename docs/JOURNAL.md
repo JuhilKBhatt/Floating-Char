@@ -27,9 +27,9 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.6.0 Strict <200 MB Total RAM Footprint Complete**: Cut real dual-display process memory (`TASK_VM_INFO.phys_footprint`) from **519.4 MB → 138–146 MB** (default `48 MB` NV12 cache, hard cap `64 MB`, legacy `384 MB` values clamped automatically). Converted `RAMFrameBank` to single GPU-private `type2DArray` textures using hardware **NV12 (1.5 B/px)** for videos and RGBA8 arrays for GIFs, added Rec. 709 NV12/Array Metal compute+fragment shader paths, switched `CAMetalLayer` to double-buffering (`maximumDrawableCount = 2`), downsampled static photos to `1600 px`, lowered Lock Screen snapshots to `2560 px`, and shrank bake batches to `4` with `autoreleasepool` draining. **42/42 tests passing.**
+- **v1.6.0 `.app` Bundle & `.dmg` Installer Ready**: Added `scripts/build-dmg.sh` to build a self-contained, ad-hoc signed `Floating-Char.app` (`LSUIElement = true`, vector `AppIcon.icns`, `ASCIIShader.metal` in `Contents/Resources/`) and drag-to-Applications `Floating-Char-1.6.0.dmg` (**2.0 MB**, ready for GitHub Releases). Patched `ASCIIRenderer.locateShaderURL()` so `.app` bundles never crash on SwiftPM's `Bundle.module` path lookup. **42/42 tests passing.**
 - Measured dual-display (`3440×1440` + `1540×720`) `phys_footprint`: `10.3 MB` baseline, `70.3 MB` static 4K photo, `138.1 MB` `Dreamy #pitstop.mov` (`48 MB` default) / `181.2 MB` (`64 MB` max), `146.0 MB` 4K60 `lost-signal-moewalls-com.mp4` (`48 MB` default) / `195.8 MB` (`64 MB` max) — strictly under `200 MB` across every preset.
-- Next candidates (Post-v1 roadmap): `.app` bundle packaging, drag-and-drop playlists, background color controls, and notarized `.dmg` / Homebrew distribution.
+- Next candidates (Post-v1 roadmap): Developer ID notarization & Homebrew Cask, drag-and-drop playlists, and background color controls.
 
 ---
 
@@ -45,6 +45,12 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-21 — Standalone `Floating-Char.app` Bundle & `.dmg` Packaging (`scripts/build-dmg.sh`)
+- **Completed** (`feature/app-bundle-and-dmg`):
+  - **Bundle-safe shader lookup (`ASCIIRenderer.locateShaderURL()`)**: Resolves `ASCIIShader.metal` directly from `Bundle.main.resourceURL` (`Contents/Resources/`) before falling back to SwiftPM's `Bundle.module`, preventing `fatalError` crashes when running as a standalone `.app` outside the repo directory.
+  - **Packaging script (`scripts/build-dmg.sh`)**: Builds release binary, generates `AppIcon.icns` (`16×16`–`512×512@2x`) from the Floating-Char `# * +` squircle motif via `sips` + `iconutil`, writes `Info.plist` (`com.floatingchar.app`, `LSUIElement = true`, `LSMinimumSystemVersion = 14.0`, dynamic version/build from `AppVersion.swift`), signs (ad-hoc by default or via `CODESIGN_IDENTITY`), verifies with `codesign --verify --deep --strict`, and creates a drag-to-Applications UDZO `dist/Floating-Char-1.6.0.dmg` (**2.0 MB**).
+  - **Hygiene & Docs**: Ignored `dist/` and `*.dmg` in `.gitignore`, documented `.dmg` installation & build commands in `README.md`, and verified DMG mount, codesign, and standalone launch smoke test. **42/42 tests passing.**
 
 ### 2026-12-21 — v1.6.0 Strict <200 MB Total RAM Footprint (NV12 `type2DArray` + Double-Buffering)
 - **Root Cause**: The prior `384 MB` BGRA8 `RAMFrameBank` allocated `662–746` separate `MTLTexture`s (`+95 MB` GPU page-alignment overhead, `519.4 MB` total process footprint on `Dreamy #pitstop.mov`), `StaticPhotoLoader` cached `4096 px` `rgba16Float` photos (`165.2 MB` total), and triple-buffered `CAMetalLayer` drawables used `69.4 MB` across dual monitors.

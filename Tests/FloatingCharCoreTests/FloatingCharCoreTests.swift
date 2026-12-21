@@ -217,8 +217,13 @@ struct FloatingCharCoreTests {
         let rightHalf = CGRect(x: 500, y: 0, width: 500, height: 1000)
         #expect(OcclusionCalculator.isDisplayOccluded(screenFrame: screen, windowFrames: [leftHalf, rightHalf]))
 
-        let almostFull = CGRect(x: 0, y: 0, width: 950, height: 1000)
-        #expect(OcclusionCalculator.isDisplayOccluded(screenFrame: screen, windowFrames: [almostFull]))
+        #expect(OcclusionCalculator.defaultThreshold == 0.85)
+
+        let mostlyCovered = CGRect(x: 0, y: 0, width: 860, height: 1000)
+        #expect(OcclusionCalculator.isDisplayOccluded(screenFrame: screen, windowFrames: [mostlyCovered]))
+
+        let partiallyCovered = CGRect(x: 0, y: 0, width: 800, height: 1000)
+        #expect(!OcclusionCalculator.isDisplayOccluded(screenFrame: screen, windowFrames: [partiallyCovered]))
 
         let offScreen = CGRect(x: 2000, y: 2000, width: 1000, height: 1000)
         #expect(OcclusionCalculator.coverageFraction(screenFrame: screen, windowFrames: [offScreen]) == 0)
@@ -273,7 +278,7 @@ struct FloatingCharCoreTests {
     func highRefreshBrightnessAndSpanLayout() throws {
         #expect(ASCIIVisualConfig.fpsRange == 1...120)
         #expect(ASCIIVisualConfig.brightnessRange == -1.0...1.5)
-        #expect(AppVersion.marketing == "1.6.1")
+        #expect(AppVersion.marketing == "1.6.2")
         #expect(ASCIIVisualConfig.defaultMaxFPS == 30)
         #expect(ASCIIVisualConfig().syncLockScreenWallpaper == true)
         #expect(ASCIIVisualConfig().ramCacheBudgetMB == RAMFrameBankPlanner.defaultBudgetMB)

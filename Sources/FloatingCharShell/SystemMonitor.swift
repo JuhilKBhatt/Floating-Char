@@ -20,6 +20,20 @@ public struct WindowInfoRecord: Equatable, Sendable {
 
 /// Filters on-screen window metadata to standard application windows relevant for occlusion checks.
 public enum OcclusionWindowFilter {
+    /// Converts an AppKit bottom-left `visibleFrame` into Quartz top-left coordinates
+    /// matching `CGWindowListCopyWindowInfo` (excluding Menu Bar and Dock).
+    public static func quartzVisibleBounds(
+        visibleFrame: CGRect,
+        primaryScreenHeight: CGFloat
+    ) -> CGRect {
+        CGRect(
+            x: visibleFrame.minX,
+            y: primaryScreenHeight - visibleFrame.maxY,
+            width: visibleFrame.width,
+            height: visibleFrame.height
+        )
+    }
+
     /// Excludes desktop/background/dock layers, our own app windows, nearly transparent overlays,
     /// and tiny menu/status items.
     public static func occludingFrames(
@@ -96,6 +110,22 @@ public final class SystemMonitor {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in self?.update { $0.isDisplayAsleep = false } }
         })
+        workspaceObservers.append(wsCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isOcclusionPollingActive else { return }
+                self.pollOcclusion()
+            }
+        })
+        workspaceObservers.append(wsCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isOcclusionPollingActive else { return }
+                self.pollOcclusion()
+            }
+        })
 
         let distCenter = DistributedNotificationCenter.default()
         distributedObservers.append(distCenter.addObserver(
@@ -171,8 +201,24 @@ public final class SystemMonitor {
             return
         }
 
+        let screens = NSScreen.screens
+        let mainID = CGMainDisplayID()
+        let primaryHeight = screens.first(where: { DesktopWindowController.displayID(for: $0) == mainID })?.frame.height
+            ?? screens.first?.frame.height
+            ?? 0
+        var visibleBoundsByID: [CGDirectDisplayID: CGRect] = [:]
+        visibleBoundsByID.reserveCapacity(screens.count)
+        for screen in screens {
+            if let id = DesktopWindowController.displayID(for: screen) {
+                visibleBoundsByID[id] = OcclusionWindowFilter.quartzVisibleBounds(
+                    visibleFrame: screen.visibleFrame,
+                    primaryScreenHeight: primaryHeight
+                )
+            }
+        }
+
         let displayBounds = Dictionary(uniqueKeysWithValues: trackedDisplayIDs.map { id in
-            (id, CGDisplayBounds(id))
+            (id, visibleBoundsByID[id] ?? CGDisplayBounds(id))
         })
 
         let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []

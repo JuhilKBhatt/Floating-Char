@@ -4,7 +4,7 @@
 
 Built with **Swift 6**, **Metal**, **SwiftUI**, and **AppKit** — zero external dependencies, strict **< 200 MB RAM** footprint, and low CPU/battery impact.
 
-![Version](https://img.shields.io/badge/version-1.6.1-blue)
+![Version](https://img.shields.io/badge/version-1.6.2-blue)
 ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-6.0-orange)
 ![License](https://img.shields.io/badge/license-Apache%202.0-green)
@@ -29,7 +29,7 @@ Built with **Swift 6**, **Metal**, **SwiftUI**, and **AppKit** — zero external
 - **Battery, Thermal & Memory Governance**
   - **Under 200 MB Total RAM**: Default `48 MB` NV12 RAM Replay Cache (presets: `Off / 24M / 32M / 48M / 64M`, hard-capped at `64 MB`) + double-buffered `CAMetalLayer` drawables.
   - **Up to 120 Hz ProMotion**: `NSScreen.displayLink` driver defaulting to `30 Hz`, paced strictly to `min(effectiveFPS, sourceNativeFPS)`.
-  - **Smart Pausing**: Automatically pauses on display sleep, screen lock, `>= 95%` window occlusion (via `CGWindowListCopyWindowInfo` — no Screen Recording permission required; polling suspends when idle), and throttles to `<= 15 FPS` (or pauses) in Low Power Mode.
+  - **Smart Pausing**: Automatically pauses on display sleep, screen lock, `>= 85%` usable desktop occlusion (excluding Menu Bar and Dock via `NSScreen.visibleFrame` + `CGWindowListCopyWindowInfo` — no Screen Recording permission required; reacts immediately on app/Space switches and suspends polling when idle), and throttles to `<= 15 FPS` (or pauses) in Low Power Mode.
 - **Lock Screen Sync, Launch at Login & Live Diagnostics**
   - Renders crisp Display P3 ASCII snapshot PNGs and registers them via `NSWorkspace.setDesktopImageURL` so your ASCII wallpaper stays visible on the macOS Lock Screen and at startup (with automatic backup/restore of your original wallpaper and rotated filenames to bypass `WallpaperAgent` caching).
   - **Launch at Login** uses `SMAppService.mainApp` inside a `.app` bundle or a per-user `LaunchAgent` plist (`com.floatingchar.app.plist`) for standalone SwiftPM builds.
@@ -101,7 +101,7 @@ docs/                                  # Shared engineering journal & architectu
 
 ## Download & Install (`.dmg`)
 
-1. Download **`Floating-Char-1.6.1.dmg`** from [GitHub Releases](https://github.com/JuhilKBhatt/Floating-Char/releases).
+1. Download **`Floating-Char-1.6.2.dmg`** from [GitHub Releases](https://github.com/JuhilKBhatt/Floating-Char/releases).
 2. Open the `.dmg` and drag **Floating-Char.app** into **Applications**.
 3. Launch **Floating-Char** from Applications (appears in the top menu bar).
 

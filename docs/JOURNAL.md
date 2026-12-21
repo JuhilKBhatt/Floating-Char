@@ -27,7 +27,7 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.6.1 Full-Range BT.709 Anisotropic NV12 Quality Fix & `.dmg` Ready**: Fixed visual quality degradation after video RAM caching by switching `MediaPreEncoder` to full-range BT.709 NV12 (`kCVPixelFormatType_420YpCbCr8BiPlanarFullRange` + `AVVideoColorPropertiesKey`) and anisotropic cell-matched sizing (`verticalCompressionFactor = 0.55`, prioritizing horizontal resolution while preserving `displayAspectSize` for Fit/Fill framing). Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.6.1.dmg` (**2.0 MB**). **42/42 tests passing.**
+- **v1.6.2 Occlusion Pausing Fix & `.dmg` Ready**: Fixed desktop occlusion detection so animated wallpapers reliably pause whenever `>= 85%` of each screen's usable workspace (`visibleFrame`, excluding Menu Bar and Dock) is covered by windows, and react immediately on app/Space switches. Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.6.2.dmg`. **43/43 tests passing.**
 - Measured dual-display (`3440×1440` + `1540×720`) `phys_footprint`: `10.2 MB` baseline, `140.1 MB` `Dreamy #pitstop.mov` (`48 MB` default, `384×118`), `145.7 MB` 4K60 `lost-signal-moewalls-com.mp4` (`48 MB` default, `320×98`), `146.7 MB` (`64 MB` max, `384×118`).
 - Next candidates (Post-v1 roadmap): Developer ID notarization & Homebrew Cask, drag-and-drop playlists, and background color controls.
 
@@ -45,6 +45,13 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-21 — v1.6.2 Fixed Desktop Occlusion Pausing (`visibleFrame` + `85%` Threshold)
+- **Root Cause**: `SystemMonitor.pollOcclusion()` checked window coverage against full `CGDisplayBounds` (including the Menu Bar and Dock, which normal windows cannot cover) with a `95%` threshold, so tiled/maximized windows covering `97%` of the usable desktop only measured `88.7%` and never paused playback.
+- **Completed** (`fix/occlusion-visible-frame-pausing`):
+  - **Threshold & Version (`PlaybackGovernor`, `AppVersion`)**: Lowered `OcclusionCalculator.defaultThreshold` from `0.95` to `0.85` and bumped `AppVersion.marketing` to `1.6.2`.
+  - **Usable Desktop Bounds & Instant Re-Check (`SystemMonitor`)**: Added `OcclusionWindowFilter.quartzVisibleBounds(visibleFrame:primaryScreenHeight:)` to convert AppKit `NSScreen.visibleFrame` into Quartz coordinates (falling back to `CGDisplayBounds` if unmatched), and subscribed to `didActivateApplicationNotification` + `activeSpaceDidChangeNotification` (gated by `isOcclusionPollingActive`).
+  - **Tests & Packaging**: Updated `occlusionUnion()` threshold assertions, added `quartzVisibleFrameOcclusionDetection()` matching live dual-monitor coordinates (`S34CG50` + `T101F`), verified **43/43 tests passing**, and rebuilt `dist/Floating-Char-1.6.2.dmg`.
 
 ### 2026-12-21 — v1.6.1 Fixed RAM-Cached Video Quality (Full-Range BT.709 + Anisotropic Cell Sizing)
 - **Root Cause**:

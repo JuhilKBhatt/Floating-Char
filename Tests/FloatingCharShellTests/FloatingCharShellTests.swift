@@ -5,6 +5,7 @@ import FloatingCharRenderer
 import Foundation
 import ImageIO
 import Metal
+import SwiftUI
 import Testing
 import UniformTypeIdentifiers
 @testable import FloatingCharShell
@@ -495,5 +496,42 @@ struct FloatingCharShellTests {
         monitor.setOcclusionPollingActive(false)
         #expect(monitor.isOcclusionPollingActive == false)
         monitor.stop()
+    }
+
+    @Test("MenuBarView popover fittingSize allocates full height for tab content without collapsing ScrollView")
+    @MainActor
+    func menuBarPopoverFittingSizeDoesNotCollapse() throws {
+        let suiteName = "FloatingCharPopoverLayout-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = AppSettingsStore(defaults: defaults)
+        let coordinator = WallpaperCoordinator(settingsStore: store, attachDesktopWindows: false)
+        defer { coordinator.shutdown() }
+
+        let popoverHosting = NSHostingView(rootView: MenuBarView(coordinator: coordinator, onPopOut: {}))
+        popoverHosting.layoutSubtreeIfNeeded()
+        let popoverSize = popoverHosting.fittingSize
+        #expect(popoverSize.width == 392)
+        #expect(popoverSize.height == 640)
+
+        popoverHosting.frame = NSRect(origin: .zero, size: popoverSize)
+        popoverHosting.layoutSubtreeIfNeeded()
+
+        func findScrollView(in view: NSView) -> NSScrollView? {
+            if let sv = view as? NSScrollView { return sv }
+            for sub in view.subviews {
+                if let found = findScrollView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        if let scrollView = findScrollView(in: popoverHosting) {
+            #expect(scrollView.frame.height >= 350)
+        }
+
+        let inspectorHosting = NSHostingView(rootView: MenuBarView(coordinator: coordinator, onPopOut: nil))
+        inspectorHosting.layoutSubtreeIfNeeded()
+        #expect(inspectorHosting.fittingSize.height >= 496)
     }
 }

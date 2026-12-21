@@ -27,7 +27,7 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.4.0 Low-Energy RAM Pre-Encode Replay & Two-Pass Metal Compute Pipeline Complete**: Pre-encodes animated videos and GIFs into compact GPU-private `RAMFrameBank` textures at media select (shutting down `AVPlayer`, `VTDecoderXPCService`, and `CGImageSource` completely after baking), upgrades `ASCIIRenderer` to a two-pass `asciiCellCompute` + FP16 `asciiFragment` Metal pipeline with TBDR `loadAction = .dontCare`, eliminates per-frame `@MainActor` telemetry hops via lock-backed `TelemetryBox` + reused `MTLRenderPassDescriptor`, detects 8-bit video sources for `BGRA8` live fallback, caps default playback to `30 FPS` paced strictly to source native FPS, suspends `SystemMonitor` occlusion polling when idle, and adds a **RAM Replay Cache** picker (`Off` / `256` / `384` / `512` / `1 GB`) with live progress & status badges. **39/39 tests passing.**
+- **v1.4.1 Menu Bar Popover Layout Fix Complete**: Fixed `MenuBarExtra(.window)` collapsing the tab body `ScrollView` to `0 pt` height by declaring an explicit fixed popover size (`392×640`) with a non-collapsing `ScrollView` (`minHeight: 360`), while keeping the detached Inspector window resizable (`minHeight: 496`). **40/40 tests passing.**
 - Measured release replay benchmark (`2560×1440` 10-bit Display P3 @ 30 FPS, `cellWidth = 7.0`, `perPixelColor = true`, single-core `task_info`): `Dreamy #pitstop.mov` baked in `1.42s` (`662` frames @ `480×270`, `327.3 MB` GPU private) → **2.45% CPU / 0.681 ms/frame GPU**; 4K60 `lost-signal-moewalls-com.mp4` baked in `8.60s` (`746` frames @ `480×270`, `368.8 MB` GPU private) → **2.31% CPU / 0.546 ms/frame GPU** (zero active video decoder process).
 - Next candidates (Post-v1 roadmap): `.app` bundle packaging & Launch at Login (`SMAppService`), drag-and-drop playlists, background color controls, and notarized `.dmg` / Homebrew distribution.
 
@@ -45,6 +45,13 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-21 — v1.4.1 Fixed Menu Bar Popover Zero-Height Tab Collapse
+- **Root Cause**: `MenuBarExtra(.window)` sizes its popover to `NSHostingView.fittingSize`. Because `MenuBarView`'s tab body was wrapped in a `ScrollView` with no `minHeight` or fixed popover height, SwiftUI collapsed the `ScrollView` to `0 pt`, showing only header, media card, tab bar, and footer.
+- **Completed** (`fix/menubar-popover-tab-content`):
+  - Updated `MenuBarView` to give the menu bar popover (`onPopOut != nil`) a fixed `392×640` frame and `ScrollView` `minHeight: 360` with full-width `.topLeading` alignment, while preserving flexible resizing (`minHeight: 496`, `ScrollView` `minHeight: 240`) for the detached Inspector window.
+  - Bumped `AppVersion.marketing` to `1.4.1`.
+  - Added `menuBarPopoverFittingSizeDoesNotCollapse()` regression test in `FloatingCharShellTests` verifying `fittingSize == 392×640`, `NSScrollView` height `>= 350`, and Inspector `fittingSize.height >= 496`. **40/40 tests passing.**
 
 ### 2026-12-21 — v1.4.0 RAM Pre-Encode Replay & Two-Pass Low-Energy Pipeline
 - **Completed** (`perf/ram-preencode-and-low-energy`):

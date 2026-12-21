@@ -228,6 +228,7 @@ public final class ASCIIRenderer {
         sourceTexture: MTLTexture,
         chromaTexture: MTLTexture? = nil,
         sliceIndex: Int = 0,
+        sourceDisplaySize: CGSize? = nil,
         renderPassDescriptor: MTLRenderPassDescriptor,
         drawable: MTLDrawable?,
         viewportSize: CGSize,
@@ -273,7 +274,7 @@ public final class ASCIIRenderer {
         let atlas = try resolveAtlas(for: atlasKey)
         let grids = try cellGrids(columns: columns, rows: rows)
 
-        let sourceSize = CGSize(width: sourceTexture.width, height: sourceTexture.height)
+        let sourceSize = sourceDisplaySize ?? CGSize(width: sourceTexture.width, height: sourceTexture.height)
         let uvTransform = ASCIIGridCalculator.uvTransform(
             sourceSize: sourceSize,
             viewportSize: framingViewportSize ?? metrics.viewportSize,
@@ -364,6 +365,7 @@ public final class ASCIIRenderer {
         sourceTexture: MTLTexture,
         chromaTexture: MTLTexture? = nil,
         sliceIndex: Int = 0,
+        sourceDisplaySize: CGSize? = nil,
         outputSize: CGSize,
         backingScaleFactor: CGFloat = 1.0,
         pixelFormat: MTLPixelFormat? = nil,
@@ -403,6 +405,7 @@ public final class ASCIIRenderer {
             sourceTexture: sourceTexture,
             chromaTexture: chromaTexture,
             sliceIndex: sliceIndex,
+            sourceDisplaySize: sourceDisplaySize,
             renderPassDescriptor: pass,
             drawable: nil,
             viewportSize: CGSize(width: width, height: height),

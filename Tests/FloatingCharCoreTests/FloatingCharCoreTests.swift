@@ -273,7 +273,7 @@ struct FloatingCharCoreTests {
     func highRefreshBrightnessAndSpanLayout() throws {
         #expect(ASCIIVisualConfig.fpsRange == 1...120)
         #expect(ASCIIVisualConfig.brightnessRange == -1.0...1.5)
-        #expect(AppVersion.marketing == "1.6.0")
+        #expect(AppVersion.marketing == "1.6.1")
         #expect(ASCIIVisualConfig.defaultMaxFPS == 30)
         #expect(ASCIIVisualConfig().syncLockScreenWallpaper == true)
         #expect(ASCIIVisualConfig().ramCacheBudgetMB == RAMFrameBankPlanner.defaultBudgetMB)
@@ -324,7 +324,7 @@ struct FloatingCharCoreTests {
             #expect(plan720.frameStride == 1)
             #expect(plan720.width % 2 == 0 && plan720.height % 2 == 0)
             #expect(plan720.estimatedBytes <= 48 * 1024 * 1024)
-            #expect(plan720.width >= 224)
+            #expect(plan720.width >= 320)
         }
 
         // 4K 60fps 25s capped at 30fps chooses stride 2 and fits cleanly inside 48 MB NV12.

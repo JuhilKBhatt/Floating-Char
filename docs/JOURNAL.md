@@ -27,8 +27,8 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.6.0 `.app` Bundle & `.dmg` Installer Ready**: Added `scripts/build-dmg.sh` to build a self-contained, ad-hoc signed `Floating-Char.app` (`LSUIElement = true`, vector `AppIcon.icns`, `ASCIIShader.metal` in `Contents/Resources/`) and drag-to-Applications `Floating-Char-1.6.0.dmg` (**2.0 MB**, ready for GitHub Releases). Patched `ASCIIRenderer.locateShaderURL()` so `.app` bundles never crash on SwiftPM's `Bundle.module` path lookup. **42/42 tests passing.**
-- Measured dual-display (`3440×1440` + `1540×720`) `phys_footprint`: `10.3 MB` baseline, `70.3 MB` static 4K photo, `138.1 MB` `Dreamy #pitstop.mov` (`48 MB` default) / `181.2 MB` (`64 MB` max), `146.0 MB` 4K60 `lost-signal-moewalls-com.mp4` (`48 MB` default) / `195.8 MB` (`64 MB` max) — strictly under `200 MB` across every preset.
+- **v1.6.1 Full-Range BT.709 Anisotropic NV12 Quality Fix & `.dmg` Ready**: Fixed visual quality degradation after video RAM caching by switching `MediaPreEncoder` to full-range BT.709 NV12 (`kCVPixelFormatType_420YpCbCr8BiPlanarFullRange` + `AVVideoColorPropertiesKey`) and anisotropic cell-matched sizing (`verticalCompressionFactor = 0.55`, prioritizing horizontal resolution while preserving `displayAspectSize` for Fit/Fill framing). Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.6.1.dmg` (**2.0 MB**). **42/42 tests passing.**
+- Measured dual-display (`3440×1440` + `1540×720`) `phys_footprint`: `10.2 MB` baseline, `140.1 MB` `Dreamy #pitstop.mov` (`48 MB` default, `384×118`), `145.7 MB` 4K60 `lost-signal-moewalls-com.mp4` (`48 MB` default, `320×98`), `146.7 MB` (`64 MB` max, `384×118`).
 - Next candidates (Post-v1 roadmap): Developer ID notarization & Homebrew Cask, drag-and-drop playlists, and background color controls.
 
 ---
@@ -45,6 +45,16 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-21 — v1.6.1 Fixed RAM-Cached Video Quality (Full-Range BT.709 + Anisotropic Cell Sizing)
+- **Root Cause**:
+  1. `MediaPreEncoder` requested `kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange` without pinning `AVVideoColorPropertiesKey` to BT.709, so VideoToolbox downscaled with SD BT.601 limited range, dulling colors and compressing peak whites.
+  2. Isotropic `256×144` NV12 wasted vertical pixels (since ASCII cells are `2:1` tall) while starving horizontal resolution across ultrawide displays.
+- **Completed** (`fix/ram-cache-video-quality`):
+  - **Anisotropic Cell-Matched Sizing (`RAMFrameBankPlanner`)**: Added `verticalCompressionFactor = 0.55` and `scaledAnisotropicEvenSize(...)` with video max widths `[512, 448, 384, 320, 288, 256, 224]` so `48 MB` caches `Dreamy #pitstop.mov` at `384×118` (+50% horizontal detail) and `lost-signal-moewalls-com.mp4` at `320×98` (still `140–146 MB` total dual-display RAM).
+  - **Full-Range BT.709 NV12 (`MediaPreEncoder`, `ASCIIShader.metal`)**: Switched to `kCVPixelFormatType_420YpCbCr8BiPlanarFullRange` + explicit `ITU_R_709_2` color properties (verified `420f`, `min=4, max=248`) and updated `sampleNV12`/`sampleNV12Half` to full-range Rec. 709.
+  - **True Display Aspect Framing (`RAMFrameBank`, `ASCIIRenderer`, `DisplayDrawPayload`, `LockScreenWallpaperSync`, `WallpaperCoordinator`)**: Added `displayAspectSize` / `sourceDisplaySize` so Fit/Fill aspect math always uses natural video dimensions (`1280×720` / `3840×2160`) rather than anisotropic storage dimensions.
+  - **Version & Packaging**: Bumped `AppVersion.marketing` to `1.6.1`, verified **42/42 tests passing**, visually inspected live vs. cached PNGs, and built `dist/Floating-Char-1.6.1.dmg` (`2.0 MB`).
 
 ### 2026-12-21 — Standalone `Floating-Char.app` Bundle & `.dmg` Packaging (`scripts/build-dmg.sh`)
 - **Completed** (`feature/app-bundle-and-dmg`):

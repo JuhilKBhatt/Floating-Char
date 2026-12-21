@@ -10,6 +10,7 @@ public final class AppSettingsStore {
     private static let pathFallbackKey = "floatingChar.mediaPathFallback"
     private static let perDisplayBookmarksKey = "floatingChar.perDisplayMediaBookmarks"
     private static let perDisplayPathsKey = "floatingChar.perDisplayMediaPaths"
+    private static let originalWallpapersKey = "floatingChar.originalWallpapers"
 
     private let defaults: UserDefaults
     private let encoder = JSONEncoder()
@@ -150,6 +151,22 @@ public final class AppSettingsStore {
     public func clearAllPerDisplayMediaURLs() {
         defaults.removeObject(forKey: Self.perDisplayBookmarksKey)
         defaults.removeObject(forKey: Self.perDisplayPathsKey)
+    }
+
+    // MARK: - Original System Wallpapers (Lock Screen Sync Restore)
+
+    public func saveOriginalWallpaperPath(_ path: String?, forDisplayUUID uuid: String) {
+        var saved = defaults.dictionary(forKey: Self.originalWallpapersKey) as? [String: String] ?? [:]
+        if let path {
+            saved[uuid] = path
+        } else {
+            saved.removeValue(forKey: uuid)
+        }
+        defaults.set(saved, forKey: Self.originalWallpapersKey)
+    }
+
+    public func loadOriginalWallpaperPaths() -> [String: String] {
+        defaults.dictionary(forKey: Self.originalWallpapersKey) as? [String: String] ?? [:]
     }
 
     private func resolveBookmark(_ data: Data, onStale: (URL) -> Void) -> URL? {

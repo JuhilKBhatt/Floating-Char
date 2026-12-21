@@ -27,9 +27,9 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.4.1 Menu Bar Popover Layout Fix Complete**: Fixed `MenuBarExtra(.window)` collapsing the tab body `ScrollView` to `0 pt` height by declaring an explicit fixed popover size (`392×640`) with a non-collapsing `ScrollView` (`minHeight: 360`), while keeping the detached Inspector window resizable (`minHeight: 496`). **40/40 tests passing.**
+- **v1.5.0 Lock Screen & Startup Wallpaper Sync + Launch at Login Complete**: Renders crisp Display P3 ASCII snapshot PNGs and registers them via `NSWorkspace.setDesktopImageURL` so the wallpaper remains visible on the macOS Lock Screen and at system startup (with automatic original-wallpaper backup/restore and rotated filenames to defeat `WallpaperAgent` caching). Adds `LaunchAtLoginManager` (`SMAppService.mainApp` for `.app` bundles, `com.floatingchar.app.plist` LaunchAgent for standalone SwiftPM builds) and a new **System & Lock Screen** card in **Settings**. **42/42 tests passing.**
 - Measured release replay benchmark (`2560×1440` 10-bit Display P3 @ 30 FPS, `cellWidth = 7.0`, `perPixelColor = true`, single-core `task_info`): `Dreamy #pitstop.mov` baked in `1.42s` (`662` frames @ `480×270`, `327.3 MB` GPU private) → **2.45% CPU / 0.681 ms/frame GPU**; 4K60 `lost-signal-moewalls-com.mp4` baked in `8.60s` (`746` frames @ `480×270`, `368.8 MB` GPU private) → **2.31% CPU / 0.546 ms/frame GPU** (zero active video decoder process).
-- Next candidates (Post-v1 roadmap): `.app` bundle packaging & Launch at Login (`SMAppService`), drag-and-drop playlists, background color controls, and notarized `.dmg` / Homebrew distribution.
+- Next candidates (Post-v1 roadmap): `.app` bundle packaging, drag-and-drop playlists, background color controls, and notarized `.dmg` / Homebrew distribution.
 
 ---
 
@@ -45,6 +45,15 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-21 — v1.5.0 Lock Screen & Startup Wallpaper Sync + Launch at Login
+- **Root Cause**: macOS hides third-party desktop `NSWindow`s on the Lock Screen and before login, so only the system wallpaper set via `NSWorkspace.setDesktopImageURL` renders there.
+- **Completed** (`feature/lockscreen-sync-and-startup`):
+  - **Core (`ASCIIConfig`, `AppVersion`)**: Added `syncLockScreenWallpaper: Bool` (default `true`, backward-compatible `Codable`) and bumped `AppVersion.marketing` to `1.5.0`.
+  - **Lock Screen Wallpaper Sync (`LockScreenWallpaperSync`, `AppSettingsStore`)**: Renders crisp Display P3 ASCII snapshot PNGs (up to `3840 px`, direct BGRA→CGImage with zero channel swizzling) into `~/Library/Application Support/Floating-Char/LockScreen` with rotated filenames (`lockscreen-<uuid>-<rev>.png`) so `WallpaperAgent` always reloads updates. Backs up each display's original macOS wallpaper URL in `AppSettingsStore` and restores it when sync is toggled off or media is cleared.
+  - **Launch at Login (`LaunchAtLoginManager`)**: Uses `SMAppService.mainApp` when running inside a `.app` bundle and manages `~/Library/LaunchAgents/com.floatingchar.app.plist` when running as a standalone SwiftPM executable.
+  - **Coordinator & UI (`WallpaperCoordinator`, `SettingsAndDiagnosticsView`)**: Debounces Lock Screen sync (`0.75s`) on media/style/display changes (reusing shared Mirror/Span/Separate payload logic), adds `Sync Now` action, and adds a **System & Lock Screen** card in **Settings**.
+  - **Tests**: Added `launchAtLoginLaunchAgentLifecycle()` and `lockScreenWallpaperSyncSnapshotRotationAndRestore()` verifying LaunchAgent plist lifecycle, Display P3 PNG channel ordering, filename rotation/cleanup, and original wallpaper restore. **42/42 tests passing.**
 
 ### 2026-12-21 — v1.4.1 Fixed Menu Bar Popover Zero-Height Tab Collapse
 - **Root Cause**: `MenuBarExtra(.window)` sizes its popover to `NSHostingView.fittingSize`. Because `MenuBarView`'s tab body was wrapped in a `ScrollView` with no `minHeight` or fixed popover height, SwiftUI collapsed the `ScrollView` to `0 pt`, showing only header, media card, tab bar, and footer.

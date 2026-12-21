@@ -181,6 +181,21 @@ public final class WallpaperCoordinator: ObservableObject {
             }
 
             redrawCurrentFrameNow(allDisplays: true)
+
+            if oldValue.syncLockScreenWallpaper != config.syncLockScreenWallpaper {
+                if config.syncLockScreenWallpaper {
+                    syncLockScreenWallpapersNow()
+                } else {
+                    lockScreenSyncWorkItem?.cancel()
+                    lockScreenSyncWorkItem = nil
+                    if attachDesktopWindows {
+                        lockScreenSync.restoreOriginalWallpapers(displays: connectedDisplays)
+                    }
+                    lockScreenSyncStatus = "Off"
+                }
+            } else if config.syncLockScreenWallpaper {
+                scheduleLockScreenSync()
+            }
         }
     }
 
@@ -193,6 +208,7 @@ public final class WallpaperCoordinator: ObservableObject {
             updateGovernorMediaKind()
             syncPlaybackState()
             redrawCurrentFrameNow(allDisplays: true)
+            scheduleLockScreenSync()
         }
     }
 
@@ -209,8 +225,12 @@ public final class WallpaperCoordinator: ObservableObject {
     @Published public private(set) var ramEncodeProgress: Double = 0
     @Published public private(set) var isReplayingFromRAM: Bool = false
     @Published public private(set) var ramBankMemoryMB: Double = 0
+    @Published public private(set) var launchAtLoginEnabled: Bool = false
+    @Published public private(set) var lockScreenSyncStatus: String = "Idle"
+    @Published public private(set) var isSyncingLockScreen: Bool = false
 
     public let performanceMonitor = PerformanceMonitor()
+    public var launchAtLoginBackendLabel: String { launchAtLogin.backendLabel }
 
     /// Exposed for deterministic verification that static photos stop all timers and draw once.
     public private(set) var drawCount: Int = 0
@@ -221,6 +241,8 @@ public final class WallpaperCoordinator: ObservableObject {
     private let renderer: ASCIIRenderer?
     private let windowController: DesktopWindowController?
     private let systemMonitor: SystemMonitor
+    private let launchAtLogin: LaunchAtLoginManager
+    private let lockScreenSync: LockScreenWallpaperSync
 
     private var governor = PlaybackGovernor()
     private let primarySession = MediaSession()
@@ -233,20 +255,27 @@ public final class WallpaperCoordinator: ObservableObject {
     private var lastAnimationTick: CFTimeInterval = 0
 
     private var saveWorkItem: DispatchWorkItem?
+    private var lockScreenSyncWorkItem: DispatchWorkItem?
     private var primaryLoadGeneration: UInt64 = 0
     private var perDisplayLoadGenerations: [String: UInt64] = [:]
     private var hasStarted = false
 
     public init(
         settingsStore: AppSettingsStore = AppSettingsStore(),
-        attachDesktopWindows: Bool = true
+        attachDesktopWindows: Bool = true,
+        launchAtLogin: LaunchAtLoginManager = LaunchAtLoginManager(),
+        lockScreenSync: LockScreenWallpaperSync? = nil
     ) {
         self.settingsStore = settingsStore
         self.attachDesktopWindows = attachDesktopWindows
+        self.launchAtLogin = launchAtLogin
+        self.lockScreenSync = lockScreenSync ?? LockScreenWallpaperSync(settingsStore: settingsStore)
         let loadedConfig = settingsStore.loadConfig()
         let loadedSelection = settingsStore.loadDisplaySelection()
         self.config = loadedConfig
         self.displaySelection = loadedSelection
+        self.launchAtLoginEnabled = launchAtLogin.isEnabled
+        self.lockScreenSyncStatus = loadedConfig.syncLockScreenWallpaper ? "Ready" : "Off"
         self.systemMonitor = SystemMonitor()
 
         let createdRenderer = try? ASCIIRenderer()
@@ -342,6 +371,8 @@ public final class WallpaperCoordinator: ObservableObject {
     }
 
     public func shutdown() {
+        lockScreenSyncWorkItem?.cancel()
+        lockScreenSyncWorkItem = nil
         flushPendingPersistence()
         stopDriver()
         performanceMonitor.stopMonitoring()
@@ -366,6 +397,74 @@ public final class WallpaperCoordinator: ObservableObject {
         isUserPaused.toggle()
         governor.inputs.isUserPaused = isUserPaused
         syncPlaybackState()
+    }
+
+    public func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try launchAtLogin.setEnabled(enabled)
+            launchAtLoginEnabled = launchAtLogin.isEnabled
+        } catch {
+            launchAtLoginEnabled = launchAtLogin.isEnabled
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func syncLockScreenWallpapersNow() {
+        lockScreenSyncWorkItem?.cancel()
+        lockScreenSyncWorkItem = nil
+        guard attachDesktopWindows,
+              let renderer,
+              !isSyncingLockScreen else { return }
+
+        let enabled = displaySelection.enabledDisplays(from: connectedDisplays)
+        let hasPrimaryTexture = primarySession.currentTexture != nil
+        let hasAnySeparateTexture = displaySelection.wallpaperMode == .separate
+            && perDisplaySessions.values.contains { $0.currentTexture != nil }
+        guard !enabled.isEmpty, hasPrimaryTexture || hasAnySeparateTexture else { return }
+
+        let mode = displaySelection.wallpaperMode
+        let snapshotConfig = config
+        let payloadClosure = makePayloadClosure(mode: mode, enabled: enabled)
+        let syncHelper = lockScreenSync
+
+        isSyncingLockScreen = true
+        lockScreenSyncStatus = "Syncing…"
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let count = try await syncHelper.sync(
+                    displays: enabled,
+                    payloadForDisplay: payloadClosure,
+                    renderer: renderer,
+                    config: snapshotConfig
+                )
+                self.isSyncingLockScreen = false
+                if count > 0 {
+                    let df = DateFormatter()
+                    df.timeStyle = .short
+                    self.lockScreenSyncStatus = "Synced \(count) display\(count == 1 ? "" : "s") · \(df.string(from: Date()))"
+                } else {
+                    self.lockScreenSyncStatus = "Ready"
+                }
+            } catch {
+                self.isSyncingLockScreen = false
+                self.lockScreenSyncStatus = "Sync failed"
+                self.lastErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func scheduleLockScreenSync(delay: TimeInterval = 0.75) {
+        lockScreenSyncWorkItem?.cancel()
+        lockScreenSyncWorkItem = nil
+        guard attachDesktopWindows, config.syncLockScreenWallpaper else { return }
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.syncLockScreenWallpapersNow()
+            }
+        }
+        lockScreenSyncWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     public func setUserPaused(_ paused: Bool) {
@@ -564,6 +663,7 @@ public final class WallpaperCoordinator: ObservableObject {
             updateGovernorMediaKind()
             syncPlaybackState()
             redrawCurrentFrameNow(allDisplays: true)
+            scheduleLockScreenSync()
         } catch {
             guard primaryLoadGeneration == generation else { return }
             isLoadingMedia = false
@@ -604,6 +704,7 @@ public final class WallpaperCoordinator: ObservableObject {
             updateGovernorMediaKind()
             syncPlaybackState()
             redrawCurrentFrameNow(allDisplays: true)
+            scheduleLockScreenSync()
         } catch {
             guard perDisplayLoadGenerations[uuid] == nextGen else { return }
             isLoadingMedia = false
@@ -628,6 +729,14 @@ public final class WallpaperCoordinator: ObservableObject {
         refreshRAMStatus()
         updateGovernorMediaKind()
         syncPlaybackState()
+        let hasRemainingMedia = displaySelection.wallpaperMode == .separate
+            && perDisplaySessions.values.contains { $0.currentTexture != nil }
+        if !hasRemainingMedia && attachDesktopWindows {
+            lockScreenSyncWorkItem?.cancel()
+            lockScreenSyncWorkItem = nil
+            lockScreenSync.restoreOriginalWallpapers(displays: connectedDisplays)
+            lockScreenSyncStatus = config.syncLockScreenWallpaper ? "Ready" : "Off"
+        }
     }
 
     public func clearMediaForDisplay(_ uuid: String) {
@@ -642,6 +751,7 @@ public final class WallpaperCoordinator: ObservableObject {
         updateGovernorMediaKind()
         syncPlaybackState()
         redrawCurrentFrameNow(allDisplays: true)
+        scheduleLockScreenSync()
     }
 
     private func sessionForDisplay(_ uuid: String) -> MediaSession {
@@ -1090,34 +1200,40 @@ public final class WallpaperCoordinator: ObservableObject {
         if let filter = activeFilter, filter.isEmpty { return }
 
         let mode = displaySelection.wallpaperMode
-        let unionFrame = (mode == .span) ? DisplaySpanLayout.unionFrame(of: enabled) : .zero
-
         windowController.draw(
-            payloadForDisplay: { descriptor in
-                switch mode {
-                case .mirror:
-                    guard let tex = primarySession.currentTexture else { return nil }
-                    return DisplayDrawPayload(sourceTexture: tex)
-                case .span:
-                    guard let tex = primarySession.currentTexture else { return nil }
-                    let region = DisplaySpanLayout.viewportRegion(for: descriptor.frame, in: unionFrame)
-                    let framingSize = CGSize(
-                        width: unionFrame.width * descriptor.backingScaleFactor,
-                        height: unionFrame.height * descriptor.backingScaleFactor
-                    )
-                    return DisplayDrawPayload(
-                        sourceTexture: tex,
-                        viewportRegion: region,
-                        framingViewportSize: framingSize
-                    )
-                case .separate:
-                    let session = perDisplaySessions[descriptor.uuid] ?? primarySession
-                    guard let tex = session.currentTexture else { return nil }
-                    return DisplayDrawPayload(sourceTexture: tex)
-                }
-            },
+            payloadForDisplay: makePayloadClosure(mode: mode, enabled: enabled),
             config: config,
             activeDisplayIDs: activeFilter
         )
+    }
+
+    private func makePayloadClosure(
+        mode: MultiDisplayWallpaperMode,
+        enabled: [DisplayDescriptor]
+    ) -> (DisplayDescriptor) -> DisplayDrawPayload? {
+        let unionFrame = (mode == .span) ? DisplaySpanLayout.unionFrame(of: enabled) : .zero
+        return { descriptor in
+            switch mode {
+            case .mirror:
+                guard let tex = self.primarySession.currentTexture else { return nil }
+                return DisplayDrawPayload(sourceTexture: tex)
+            case .span:
+                guard let tex = self.primarySession.currentTexture else { return nil }
+                let region = DisplaySpanLayout.viewportRegion(for: descriptor.frame, in: unionFrame)
+                let framingSize = CGSize(
+                    width: unionFrame.width * descriptor.backingScaleFactor,
+                    height: unionFrame.height * descriptor.backingScaleFactor
+                )
+                return DisplayDrawPayload(
+                    sourceTexture: tex,
+                    viewportRegion: region,
+                    framingViewportSize: framingSize
+                )
+            case .separate:
+                let session = self.perDisplaySessions[descriptor.uuid] ?? self.primarySession
+                guard let tex = session.currentTexture else { return nil }
+                return DisplayDrawPayload(sourceTexture: tex)
+            }
+        }
     }
 }

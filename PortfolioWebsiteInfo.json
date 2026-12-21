@@ -1,0 +1,47 @@
+{
+  "title": "Floating-Char",
+  "description": "A lightweight, native macOS live desktop wallpaper app that converts photos, animated GIFs, and videos into real-time 10-bit/16-bit HD ASCII art using a two-pass Metal GPU compute pipeline and compact NV12 texture-array RAM replay under 200 MB.",
+  "techStack": {
+    "Frontend": [
+      "SwiftUI",
+      "AppKit",
+      "Metal",
+      "CoreText"
+    ],
+    "Backend": [
+      "Swift 6",
+      "AVFoundation",
+      "ImageIO",
+      "CoreVideo",
+      "CoreGraphics",
+      "ServiceManagement"
+    ],
+    "AI": [],
+    "DevSecOps": [
+      "Swift Package Manager",
+      "Gitflow (main / dev / feature)"
+    ],
+    "Test Automation": [
+      "Swift Testing",
+      "Headless Metal Offscreen Snapshot Tests",
+      "XCTest / Automated Unit & Integration Tests"
+    ]
+  },
+  "liveDemo": "https://github.com/JuhilKBhatt/Floating-Char",
+  "images": [
+    "LINK",
+    "LINK"
+  ],
+  "videoDemo": "LINK",
+  "Priority": 1,
+  "category": "macOS Desktop App",
+  "type": "Solo",
+  "version": "Prod",
+  "versionNumber": "1.6.0",
+  "Highlights": [
+    "Two-pass Metal compute + FP16 composite shader with mipmapped 2D-array glyph atlas supporting 10-bit Display P3 and 16-bit HDR output up to 120 Hz ProMotion",
+    "Pre-encodes videos into GPU-private NV12 (1.5 B/px) texture arrays to shut down hardware decoders during replay, keeping dual-display total RAM at 138-146 MB (strictly under 200 MB)",
+    "Automatic/manual multi-display Mirror, Span, and Per-Display wallpaper modes with Lock Screen snapshot sync, Launch at Login, and sleep/lock/occlusion battery throttling"
+  ],
+  "Visibilty": true
+}

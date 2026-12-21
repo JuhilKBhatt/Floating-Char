@@ -1,2 +1,151 @@
 # Floating-Char
 
+**A native macOS live desktop wallpaper app that turns photos, animated GIFs, and videos into real-time HD ASCII art on the GPU.**
+
+Built with **Swift 6**, **Metal**, **SwiftUI**, and **AppKit** — zero external dependencies, strict **< 200 MB RAM** footprint, and low CPU/battery impact.
+
+![Version](https://img.shields.io/badge/version-1.6.0-blue)
+![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-black)
+![Swift](https://img.shields.io/badge/Swift-6.0-orange)
+![License](https://img.shields.io/badge/license-Apache%202.0-green)
+
+---
+
+## Features
+
+- **Photos, GIFs & Videos**
+  - **Static photos**: PNG, JPEG, HEIC, WebP, TIFF, and AVIF via `ImageIO` (16-bit Display P3, downsampled to `1600 px` for ASCII cell sampling; renders **1 frame** and idles at **0% CPU/GPU**).
+  - **Animated GIFs**: Streaming `ImageIO` decode (`kCGImagePropertyGIFUnclampedDelayTime`, clamping `< 20ms` to `100ms`) baked into a GPU-private `rgba8Unorm` `type2DArray`.
+  - **Local videos**: MP4 and MOV pre-encoded into compact hardware **NV12** (`r8Unorm` Y + half-res `rg8Unorm` CbCr, `1.5 B/px`) `type2DArray` GPU textures so `AVPlayer` and `VTDecoderXPCService` shut down completely during replay. Automatic zero-copy `AVFoundation` streaming fallback when RAM cache is `Off` or media exceeds the budget (`BGRA8` for 8-bit sources, `rgba16Float` for HDR/deep-color).
+- **Two-Pass Metal GPU ASCII Pipeline**
+  - Mipmapped `64×128` `type2DArray` glyph atlas rendered once via `CoreText` (LRU-cached by ramp + font; resizing never rebuilds glyphs).
+  - **Pass 1 (`asciiCellCompute`)**: Runs once per ASCII cell — 2×2 box filter, 4-neighbor edge sharpness, perceptual luminance curve, tone/gamma, glyph selection, stroke-brightness lift, and ambient underlay.
+  - **Pass 2 (`asciiFragment`)**: FP16 (`half`) composite with early exit on unlit pixels and Apple Silicon TBDR `loadAction = .dontCare`.
+  - **Color Depth & Modes**: `10-Bit P3` (default), `16-Bit HDR` (Extended P3), and `8-Bit sRGB`; **Full Color** (with optional Per-Pixel HD tint), 7 smooth 4-stop **Palettes** (`Cyberpunk`, `Sunset`, `Ocean`, `Synthwave`, `Thermal`, `Matrix`, `Amber`), **Tinted**, **Monochrome**, and **Inverted**.
+  - **Typography & Tuning**: `Dense`, `Standard`, `Minimal`, `Blocks`, and `Custom` ramps; `Menlo`, `SF Mono`, `Monaco`, `Courier New`, and `Andale Mono`; Retina-aware density presets (`Ultra HD`, `HD`, `Balanced`, `Retro`), plus Brightness (`-1.0` to `+1.5`), Contrast, Gamma, Sharpness, Vibrancy, Ambient Underlay, and `Fit`/`Fill`.
+- **Multi-Display Control**
+  - **Automatic** (all connected monitors, including hot-plugs) or **Manual** per-display ON/OFF toggles keyed by stable hardware UUID (turning a monitor off tears down its window to reveal the native wallpaper at 0% GPU cost).
+  - **Mirror**, **Span** (one continuous wallpaper overlapped seamlessly across multiple displays via normalized UV slicing), and **Per Display** (independent photo/GIF/video sessions per monitor).
+- **Battery, Thermal & Memory Governance**
+  - **Under 200 MB Total RAM**: Default `48 MB` NV12 RAM Replay Cache (presets: `Off / 24M / 32M / 48M / 64M`, hard-capped at `64 MB`) + double-buffered `CAMetalLayer` drawables.
+  - **Up to 120 Hz ProMotion**: `NSScreen.displayLink` driver defaulting to `30 Hz`, paced strictly to `min(effectiveFPS, sourceNativeFPS)`.
+  - **Smart Pausing**: Automatically pauses on display sleep, screen lock, `>= 95%` window occlusion (via `CGWindowListCopyWindowInfo` — no Screen Recording permission required; polling suspends when idle), and throttles to `<= 15 FPS` (or pauses) in Low Power Mode.
+- **Lock Screen Sync, Launch at Login & Live Diagnostics**
+  - Renders crisp Display P3 ASCII snapshot PNGs and registers them via `NSWorkspace.setDesktopImageURL` so your ASCII wallpaper stays visible on the macOS Lock Screen and at startup (with automatic backup/restore of your original wallpaper and rotated filenames to bypass `WallpaperAgent` caching).
+  - **Launch at Login** uses `SMAppService.mainApp` inside a `.app` bundle or a per-user `LaunchAgent` plist (`com.floatingchar.app.plist`) for standalone SwiftPM builds.
+  - Menu bar agent app (`LSUIElement`) with custom vector template logo, detachable floating translucent Inspector window, and a **Settings** tab showing live CPU%, physical memory (MB), GPU ms/frame, live FPS, and version number.
+
+---
+
+## Performance & Memory Benchmarks
+
+Measured in release mode on Apple Silicon with a dual-display setup (`3440×1440` + `1540×720`) using `TASK_VM_INFO.phys_footprint` (matching macOS Activity Monitor):
+
+| Scenario | RAM Bank (`NV12` `type2DArray`) | Total Process RAM |
+| :--- | :--- | :--- |
+| Baseline (`NSApp` + renderer + 2 windows) | — | **10.3 MB** |
+| Static 4K photo (`DeadBeauty.jpg`, 2 displays) | `1600×900` | **70.3 MB** |
+| `Dreamy #pitstop.mov` (720p30, 22s) @ `48M` default | `34.9 MB` (`662f @ 256×144`) | **138.1 MB** |
+| `Dreamy #pitstop.mov` (720p30, 22s) @ `64M` max | `54.5 MB` (`662f @ 320×180`) | **181.2 MB** |
+| `lost-signal-moewalls-com.mp4` (4K60, 25s) @ `48M` default | `39.3 MB` (`746f @ 256×144`) | **146.0 MB** |
+| `lost-signal-moewalls-com.mp4` (4K60, 25s) @ `64M` max | `61.5 MB` (`746f @ 320×180`) | **195.8 MB** |
+
+During steady-state video replay (`2560×1440` 10-bit Display P3 @ `30 FPS`, `cellWidth = 7.0`), GPU frame time measured **0.55–0.68 ms/frame** with single-core CPU around **1.7–2.5%** and **zero active video decoder process** (`VTDecoderXPCService` shut down).
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TD
+    UI["FloatingCharShell / App (MenuBarExtra, Inspector, Settings, SystemMonitor)"]
+    Core["FloatingCharCore (Grid Math, Ramps, RAMFrameBankPlanner, PlaybackGovernor)"]
+    Media["FloatingCharMedia (StaticPhotoLoader, MediaPreEncoder, VideoFrameProvider, GIFDecodeActor)"]
+    Renderer["FloatingCharRenderer (CoreText 2DArray Glyph Atlas, Two-Pass Metal Shader)"]
+
+    UI --> Core
+    UI --> Media
+    Media -->|"NV12 / RGBA8 2DArray or zero-copy CVPixelBuffer"| Renderer
+    Core -->|"Uniforms, ViewportRegion, FPS cap"| Renderer
+    Renderer -->|"Double-buffered CAMetalLayer per NSScreen"| UI
+```
+
+### Repository Layout
+
+```text
+Package.swift                          # Swift 6 / macOS 14+ manifest (zero external deps)
+Sources/
+  FloatingCharCore/                    # Pure ASCII math, ramps, RAM planner, PlaybackGovernor
+  FloatingCharRenderer/                # CoreText glyph atlas, two-pass Metal shader, ASCIIRenderer
+    Resources/ASCIIShader.metal        # Compute + FP16 fragment shaders (2D, NV12, RGBA array)
+  FloatingCharMedia/                   # StaticPhotoLoader, MediaPreEncoder, VideoFrameProvider, GIFDecodeActor
+  FloatingCharShell/                   # DesktopWindowController, LockScreenWallpaperSync, LaunchAtLoginManager,
+                                       # SystemMonitor, PerformanceMonitor, WallpaperCoordinator, SwiftUI views
+  FloatingCharApp/                     # @main LSUIElement MenuBarExtra entrypoint
+Tests/
+  FloatingCharCoreTests/               # Deterministic unit tests
+  FloatingCharRendererTests/           # Headless GPU offscreen render & 10-bit/16-bit tests
+  FloatingCharMediaTests/              # PNG/GIF/MOV fixture integration & error tests
+  FloatingCharShellTests/              # Window spec, popover layout, Lock Screen sync & coordinator tests
+docs/                                  # Shared engineering journal & architecture docs
+```
+
+---
+
+## Requirements
+
+- **macOS 14.0+** (Sonoma or newer)
+- **Swift 6.0+** (Xcode 16+ or Swift toolchain)
+- Apple Silicon or Metal-capable Mac
+
+---
+
+## Getting Started
+
+```bash
+# Clone the repository
+git clone https://github.com/JuhilKBhatt/Floating-Char.git
+cd Floating-Char
+
+# Build and run the full automated test suite (42 tests)
+swift build && swift test
+
+# Run the menu bar desktop wallpaper app (debug)
+swift run FloatingCharApp
+
+# Build an optimized release binary
+swift build -c release
+./.build/release/FloatingCharApp
+```
+
+### Lock Screen Note
+
+macOS hides third-party desktop windows while locked and during boot. Floating-Char automatically syncs a static Display P3 ASCII snapshot to your system wallpaper so it remains visible there.
+
+> If you have a separate **Screen Saver** configured in **System Settings → Wallpaper / Screen Saver** (such as *Macintosh* or an *Aerial* override), macOS displays that screen saver instead of the synced desktop wallpaper. Switch away from the separate Screen Saver override and click **Sync Now** in **Settings → System & Lock Screen** to show the ASCII wallpaper on the Lock Screen.
+
+---
+
+## Testing
+
+Every core feature ships with automated tests covering grid math, playback throttling, RAM budgeting, GPU offscreen rendering, media decoding, multi-display lifecycle, popover sizing, LaunchAgent management, and Lock Screen snapshot sync:
+
+```bash
+swift test
+```
+
+Optionally drop local `.png`, `.jpg`, `.gif`, `.mp4`, or `.mov` wallpapers into `Tests/Fixtures/` (gitignored) to include them in integration decode-and-render tests.
+
+---
+
+## Documentation
+
+- [`docs/JOURNAL.md`](docs/JOURNAL.md) — Shared goals, architectural decisions, and chronological progress log
+- [`docs/architecture-and-roadmap.md`](docs/architecture-and-roadmap.md) — Feature list, architecture overview, and roadmap
+- [`AGENTS.md`](AGENTS.md) — Engineering guidelines, performance constraints, and Gitflow conventions
+
+---
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).

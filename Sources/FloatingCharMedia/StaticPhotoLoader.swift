@@ -3,10 +3,10 @@ import Foundation
 import ImageIO
 import Metal
 
-/// Decodes and optionally downsamples a static photo once via `ImageIO` into an `MTLTexture`.
-/// Supports 16-bit float Display P3 (`.rgba16Float`) for full 10-bit/16-bit HDR color fidelity.
+/// Decodes and downsamples a static photo once via `ImageIO` into an `MTLTexture` capped for
+/// ASCII cell sampling so static photos stay well under strict memory budgets.
 public enum StaticPhotoLoader {
-    public static let defaultMaxPixelDimension = 4096
+    public static let defaultMaxPixelDimension = 1600
 
     public static func loadTexture(
         from url: URL,
@@ -18,22 +18,25 @@ public enum StaticPhotoLoader {
             throw MediaError.fileNotFound(url.lastPathComponent)
         }
 
-        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary),
-              CGImageSourceGetCount(source) > 0 else {
-            throw MediaError.corruptMedia(url.lastPathComponent)
-        }
+        let cgImage: CGImage = try autoreleasepool {
+            let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary),
+                  CGImageSourceGetCount(source) > 0 else {
+                throw MediaError.corruptMedia(url.lastPathComponent)
+            }
 
-        let thumbnailOptions: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(64, maxPixelDimension),
-            kCGImageSourceShouldCacheImmediately: true
-        ]
+            let thumbnailOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(64, maxPixelDimension),
+                kCGImageSourceShouldCacheImmediately: false
+            ]
 
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary)
-                ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            throw MediaError.corruptMedia(url.lastPathComponent)
+            guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary)
+                    ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                throw MediaError.corruptMedia(url.lastPathComponent)
+            }
+            return decoded
         }
 
         guard cgImage.width > 0, cgImage.height > 0 else {

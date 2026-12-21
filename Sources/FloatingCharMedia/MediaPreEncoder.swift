@@ -6,10 +6,12 @@ import Foundation
 import ImageIO
 import Metal
 
-/// Pre-encodes videos and animated GIFs into compact GPU-private `RAMFrameBank` textures
-/// so live replay runs with zero active video/GIF decoders and minimal CPU/energy use.
+/// Pre-encodes videos (as compact NV12 1.5 B/px `type2DArray` planes) and animated GIFs
+/// (as RGBA8 `type2DArray` slices) into GPU-private `RAMFrameBank` textures so replay runs
+/// with zero active decoders and stays strictly within a low-RAM budget.
 public enum MediaPreEncoder {
-    private static let blitBatchSize = 24
+    /// Small batch keeps transient `CVPixelBuffer` / `IOSurface` spike minimal during bake.
+    private static let blitBatchSize = 4
 
     public static func encodeVideo(
         url: URL,
@@ -55,7 +57,7 @@ public enum MediaPreEncoder {
             nominalFPS: nominalFPS,
             maxPlaybackFPS: maxPlaybackFPS,
             budgetMB: budgetMB,
-            bytesPerPixel: 4
+            bytesPerPixel: RAMFrameBankPlanner.nv12BytesPerPixel
         ) else {
             return nil
         }
@@ -70,7 +72,7 @@ public enum MediaPreEncoder {
         }
 
         let outputSettings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferWidthKey as String: plan.width,
             kCVPixelBufferHeightKey as String: plan.height,
             kCVPixelBufferMetalCompatibilityKey as String: true
@@ -128,28 +130,42 @@ public enum MediaPreEncoder {
             CVMetalTextureCacheFlush(cache, 0)
         }
 
-        let privateDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm,
-            width: plan.width,
-            height: plan.height,
-            mipmapped: false
-        )
-        privateDesc.usage = [.shaderRead]
-        privateDesc.storageMode = .private
+        let maxSlices = min(RAMFrameBankPlanner.maxArraySlices, max(1, plan.estimatedFrameCount))
+        let chromaW = max(1, plan.width / 2)
+        let chromaH = max(1, plan.height / 2)
 
-        var privateTextures: [MTLTexture] = []
-        privateTextures.reserveCapacity(plan.estimatedFrameCount)
+        let yDesc = MTLTextureDescriptor()
+        yDesc.textureType = .type2DArray
+        yDesc.pixelFormat = .r8Unorm
+        yDesc.width = plan.width
+        yDesc.height = plan.height
+        yDesc.arrayLength = maxSlices
+        yDesc.usage = [.shaderRead]
+        yDesc.storageMode = .private
+
+        let cbcrDesc = MTLTextureDescriptor()
+        cbcrDesc.textureType = .type2DArray
+        cbcrDesc.pixelFormat = .rg8Unorm
+        cbcrDesc.width = chromaW
+        cbcrDesc.height = chromaH
+        cbcrDesc.arrayLength = maxSlices
+        cbcrDesc.usage = [.shaderRead]
+        cbcrDesc.storageMode = .private
+
+        guard let yArray = device.makeTexture(descriptor: yDesc),
+              let cbcrArray = device.makeTexture(descriptor: cbcrDesc) else {
+            throw MediaError.metalAllocationFailed
+        }
+
         var frameDurations: [TimeInterval] = []
-        frameDurations.reserveCapacity(plan.estimatedFrameCount)
-
+        frameDurations.reserveCapacity(maxSlices)
         let nominalFrameDuration = 1.0 / plan.effectiveFPS
-        let maxAllowedBytes = budgetMB * 1024 * 1024
-        var totalBytes = 0
 
-        var pendingBatch: [(source: CVMetalTexture, dest: MTLTexture)] = []
+        var pendingBatch: [(yCV: CVMetalTexture, cbcrCV: CVMetalTexture, slice: Int)] = []
         pendingBatch.reserveCapacity(blitBatchSize)
 
         var decodedIndex = 0
+        var writtenCount = 0
         var lastReportTime = CFAbsoluteTimeGetCurrent()
 
         func flushBatch() throws {
@@ -159,9 +175,14 @@ public enum MediaPreEncoder {
                 pendingBatch.removeAll(keepingCapacity: true)
                 throw MediaError.metalAllocationFailed
             }
+            let origin = MTLOrigin(x: 0, y: 0, z: 0)
             for item in pendingBatch {
-                if let srcTex = CVMetalTextureGetTexture(item.source) {
-                    blit.copy(from: srcTex, to: item.dest)
+                if let srcY = CVMetalTextureGetTexture(item.yCV),
+                   let srcCbCr = CVMetalTextureGetTexture(item.cbcrCV) {
+                    let ySize = MTLSize(width: min(srcY.width, plan.width), height: min(srcY.height, plan.height), depth: 1)
+                    let cSize = MTLSize(width: min(srcCbCr.width, chromaW), height: min(srcCbCr.height, chromaH), depth: 1)
+                    blit.copy(from: srcY, sourceSlice: 0, sourceLevel: 0, sourceOrigin: origin, sourceSize: ySize, to: yArray, destinationSlice: item.slice, destinationLevel: 0, destinationOrigin: origin)
+                    blit.copy(from: srcCbCr, sourceSlice: 0, sourceLevel: 0, sourceOrigin: origin, sourceSize: cSize, to: cbcrArray, destinationSlice: item.slice, destinationLevel: 0, destinationOrigin: origin)
                 }
             }
             blit.endEncoding()
@@ -171,89 +192,84 @@ public enum MediaPreEncoder {
             CVMetalTextureCacheFlush(cache, 0)
         }
 
-        while let sampleBuffer = output.copyNextSampleBuffer() {
+        var reachedEOF = false
+        while !reachedEOF && writtenCount < maxSlices {
             if isCancelled?() == true {
                 pendingBatch.removeAll()
                 return nil
             }
 
-            let keepFrame = (decodedIndex % plan.frameStride == 0)
-            decodedIndex += 1
-            guard keepFrame, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
-                continue
+            var flushedThisIteration = false
+            var encodeError: Error?
+            autoreleasepool {
+                guard let sampleBuffer = output.copyNextSampleBuffer() else {
+                    reachedEOF = true
+                    return
+                }
+                let keepFrame = (decodedIndex % plan.frameStride == 0)
+                decodedIndex += 1
+                guard keepFrame, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+                    return
+                }
+
+                let planeCount = CVPixelBufferGetPlaneCount(pixelBuffer)
+                guard planeCount >= 2 else { return }
+
+                let yW = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
+                let yH = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
+                let cW = CVPixelBufferGetWidthOfPlane(pixelBuffer, 1)
+                let cH = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
+                guard yW > 0, yH > 0, cW > 0, cH > 0 else { return }
+
+                var yCV: CVMetalTexture?
+                var cbcrCV: CVMetalTexture?
+                let yStatus = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, cache, pixelBuffer, nil, .r8Unorm, yW, yH, 0, &yCV)
+                let cStatus = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, cache, pixelBuffer, nil, .rg8Unorm, cW, cH, 1, &cbcrCV)
+                guard yStatus == kCVReturnSuccess, cStatus == kCVReturnSuccess,
+                      let createdY = yCV, let createdCbCr = cbcrCV else {
+                    return
+                }
+
+                let slice = writtenCount
+                writtenCount += 1
+                frameDurations.append(nominalFrameDuration)
+                pendingBatch.append((createdY, createdCbCr, slice))
+
+                if pendingBatch.count >= blitBatchSize {
+                    do {
+                        try flushBatch()
+                        flushedThisIteration = true
+                    } catch {
+                        encodeError = error
+                    }
+                }
             }
+            if let encodeError { throw encodeError }
 
-            let w = CVPixelBufferGetWidth(pixelBuffer)
-            let h = CVPixelBufferGetHeight(pixelBuffer)
-            guard w > 0, h > 0 else { continue }
-
-            let nextFrameBytes = w * h * 4
-            if totalBytes + nextFrameBytes > maxAllowedBytes {
-                break
-            }
-
-            var cvTex: CVMetalTexture?
-            let status = CVMetalTextureCacheCreateTextureFromImage(
-                kCFAllocatorDefault,
-                cache,
-                pixelBuffer,
-                nil,
-                .bgra8Unorm,
-                w,
-                h,
-                0,
-                &cvTex
-            )
-            guard status == kCVReturnSuccess, let createdCVTex = cvTex else { continue }
-
-            let destDesc: MTLTextureDescriptor
-            if w == plan.width && h == plan.height {
-                destDesc = privateDesc
-            } else {
-                let adjusted = MTLTextureDescriptor.texture2DDescriptor(
-                    pixelFormat: .bgra8Unorm,
-                    width: w,
-                    height: h,
-                    mipmapped: false
-                )
-                adjusted.usage = [.shaderRead]
-                adjusted.storageMode = .private
-                destDesc = adjusted
-            }
-
-            guard let destTex = device.makeTexture(descriptor: destDesc) else {
-                throw MediaError.metalAllocationFailed
-            }
-
-            privateTextures.append(destTex)
-            frameDurations.append(nominalFrameDuration)
-            totalBytes += nextFrameBytes
-            pendingBatch.append((createdCVTex, destTex))
-
-            if pendingBatch.count >= blitBatchSize {
-                try flushBatch()
+            if flushedThisIteration {
                 let now = CFAbsoluteTimeGetCurrent()
                 if now - lastReportTime >= 0.08 {
                     lastReportTime = now
-                    let progress = min(0.99, Double(privateTextures.count) / Double(max(1, plan.estimatedFrameCount)))
-                    onProgress?(progress)
+                    onProgress?(min(0.99, Double(writtenCount) / Double(max(1, maxSlices))))
                 }
                 await Task.yield()
             }
         }
 
         try flushBatch()
-        guard isCancelled?() != true, !privateTextures.isEmpty else {
+        guard isCancelled?() != true, writtenCount > 0 else {
             return nil
         }
 
+        let allocatedBytes = maxSlices * (plan.width * plan.height + chromaW * chromaH * 2)
         onProgress?(1.0)
         return RAMFrameBank(
-            textures: privateTextures,
+            primaryTexture: yArray,
+            chromaTexture: cbcrArray,
             frameDurations: frameDurations,
             nativeFPS: plan.effectiveFPS,
-            frameSize: CGSize(width: privateTextures[0].width, height: privateTextures[0].height),
-            memoryBytes: totalBytes
+            frameSize: CGSize(width: plan.width, height: plan.height),
+            memoryBytes: allocatedBytes
         )
     }
 
@@ -308,7 +324,7 @@ public enum MediaPreEncoder {
             frameCount: count,
             averageFPS: avgFPS,
             budgetMB: budgetMB,
-            bytesPerPixel: 4
+            bytesPerPixel: RAMFrameBankPlanner.rgbaBytesPerPixel
         ) else {
             return nil
         }
@@ -337,19 +353,23 @@ public enum MediaPreEncoder {
             stagingPool.append(tex)
         }
 
-        let privateDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba8Unorm,
-            width: width,
-            height: height,
-            mipmapped: false
-        )
-        privateDesc.usage = [.shaderRead]
-        privateDesc.storageMode = .private
+        let arrayDesc = MTLTextureDescriptor()
+        arrayDesc.textureType = .type2DArray
+        arrayDesc.pixelFormat = .rgba8Unorm
+        arrayDesc.width = width
+        arrayDesc.height = height
+        arrayDesc.arrayLength = count
+        arrayDesc.usage = [.shaderRead]
+        arrayDesc.storageMode = .private
 
-        var privateTextures: [MTLTexture] = []
-        privateTextures.reserveCapacity(count)
-        var pendingBatch: [(source: MTLTexture, dest: MTLTexture)] = []
+        guard let destArray = device.makeTexture(descriptor: arrayDesc) else {
+            throw MediaError.metalAllocationFailed
+        }
+
+        var pendingBatch: [(source: MTLTexture, slice: Int)] = []
         pendingBatch.reserveCapacity(poolCount)
+        let origin = MTLOrigin(x: 0, y: 0, z: 0)
+        let copySize = MTLSize(width: width, height: height, depth: 1)
 
         func flushBatch() throws {
             guard !pendingBatch.isEmpty else { return }
@@ -359,7 +379,7 @@ public enum MediaPreEncoder {
                 throw MediaError.metalAllocationFailed
             }
             for item in pendingBatch {
-                blit.copy(from: item.source, to: item.dest)
+                blit.copy(from: item.source, sourceSlice: 0, sourceLevel: 0, sourceOrigin: origin, sourceSize: copySize, to: destArray, destinationSlice: item.slice, destinationLevel: 0, destinationOrigin: origin)
             }
             blit.endEncoding()
             cb.commit()
@@ -373,50 +393,56 @@ public enum MediaPreEncoder {
                 pendingBatch.removeAll()
                 return nil
             }
-            guard let image = CGImageSourceCreateImageAtIndex(imageSource, index, frameOptions as CFDictionary) else {
-                throw MediaError.corruptMedia("Unable to decode GIF frame \(index).")
+            var frameError: Error?
+            var flushed = false
+            autoreleasepool {
+                guard let image = CGImageSourceCreateImageAtIndex(imageSource, index, frameOptions as CFDictionary) else {
+                    frameError = MediaError.corruptMedia("Unable to decode GIF frame \(index).")
+                    return
+                }
+                do {
+                    try StaticPhotoLoader.drawRGBA(
+                        image: image,
+                        into: &stagingBuffer,
+                        width: width,
+                        height: height,
+                        bytesPerRow: bytesPerRow,
+                        useDisplayP3: true
+                    )
+                    let stagingTex = stagingPool[pendingBatch.count]
+                    stagingBuffer.withUnsafeBytes { raw in
+                        guard let base = raw.baseAddress else { return }
+                        stagingTex.replace(
+                            region: MTLRegionMake2D(0, 0, width, height),
+                            mipmapLevel: 0,
+                            withBytes: base,
+                            bytesPerRow: bytesPerRow
+                        )
+                    }
+                    pendingBatch.append((stagingTex, index))
+                    if pendingBatch.count >= poolCount {
+                        try flushBatch()
+                        flushed = true
+                    }
+                } catch {
+                    frameError = error
+                }
             }
-
-            try StaticPhotoLoader.drawRGBA(
-                image: image,
-                into: &stagingBuffer,
-                width: width,
-                height: height,
-                bytesPerRow: bytesPerRow,
-                useDisplayP3: true
-            )
-
-            let stagingTex = stagingPool[pendingBatch.count]
-            stagingBuffer.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                stagingTex.replace(
-                    region: MTLRegionMake2D(0, 0, width, height),
-                    mipmapLevel: 0,
-                    withBytes: base,
-                    bytesPerRow: bytesPerRow
-                )
-            }
-
-            guard let destTex = device.makeTexture(descriptor: privateDesc) else {
-                throw MediaError.metalAllocationFailed
-            }
-            privateTextures.append(destTex)
-            pendingBatch.append((stagingTex, destTex))
-
-            if pendingBatch.count >= poolCount {
-                try flushBatch()
-                onProgress?(min(0.99, Double(privateTextures.count) / Double(count)))
+            if let frameError { throw frameError }
+            if flushed {
+                onProgress?(min(0.99, Double(index + 1) / Double(count)))
                 await Task.yield()
             }
         }
 
         try flushBatch()
-        guard isCancelled?() != true, !privateTextures.isEmpty else { return nil }
+        guard isCancelled?() != true else { return nil }
 
-        let totalBytes = privateTextures.count * width * height * 4
+        let totalBytes = count * width * height * 4
         onProgress?(1.0)
         return RAMFrameBank(
-            textures: privateTextures,
+            primaryTexture: destArray,
+            chromaTexture: nil,
             frameDurations: delays,
             nativeFPS: avgFPS,
             frameSize: CGSize(width: width, height: height),

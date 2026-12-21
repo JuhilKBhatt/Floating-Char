@@ -71,7 +71,7 @@ public final class VideoFrameProvider {
         let asset = AVURLAsset(url: url)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 4096, height: 4096)
+        generator.maximumSize = CGSize(width: 1280, height: 1280)
         return try? await generator.image(at: .zero).image
     }
 

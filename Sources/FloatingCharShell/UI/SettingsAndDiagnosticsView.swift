@@ -283,11 +283,7 @@ struct SettingsAndDiagnosticsView: View {
     }
 
     private static func budgetLabel(_ mb: Int) -> String {
-        switch mb {
-        case 0: "Off"
-        case 1024: "1 GB"
-        default: "\(mb)"
-        }
+        mb == 0 ? "Off" : "\(mb)M"
     }
 
     private var ramCacheBadgeText: String {

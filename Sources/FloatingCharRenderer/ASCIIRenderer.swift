@@ -28,6 +28,13 @@ public final class ASCIIRenderer {
         let metaGrid: MTLTexture
     }
 
+    private struct SourceMaskParams {
+        var sourceSlice: UInt32
+        var maskSlice: UInt32
+        var maskMode: UInt32
+        var hasMask: UInt32
+    }
+
     public let device: MTLDevice
     public let commandQueue: MTLCommandQueue
     public let atlasBuilder: GlyphAtlasBuilder
@@ -38,6 +45,7 @@ public final class ASCIIRenderer {
     private var pipelineCache: [PipelineKey: MTLRenderPipelineState] = [:]
     private let sourceSampler: MTLSamplerState
     private let glyphSampler: MTLSamplerState
+    private let dummyMaskTexture: MTLTexture
 
     private static let maxCachedGrids = 4
     private var cellGridCache: [CellGridKey: CellGridTextures] = [:]
@@ -148,6 +156,28 @@ public final class ASCIIRenderer {
         self.sourceSampler = srcSampler
         self.glyphSampler = glySampler
 
+        let maskDesc = MTLTextureDescriptor()
+        maskDesc.textureType = .type2DArray
+        maskDesc.pixelFormat = .r8Unorm
+        maskDesc.width = 1
+        maskDesc.height = 1
+        maskDesc.arrayLength = 1
+        maskDesc.usage = [.shaderRead]
+        maskDesc.storageMode = .shared
+        guard let fallbackMask = resolvedDevice.makeTexture(descriptor: maskDesc) else {
+            throw RendererError.textureAllocationFailed
+        }
+        var white: UInt8 = 255
+        fallbackMask.replace(
+            region: MTLRegionMake2D(0, 0, 1, 1),
+            mipmapLevel: 0,
+            slice: 0,
+            withBytes: &white,
+            bytesPerRow: 1,
+            bytesPerImage: 1
+        )
+        self.dummyMaskTexture = fallbackMask
+
         // Pre-warm common output formats across all source variants.
         for fmt in [MTLPixelFormat.bgr10a2Unorm, .rgba16Float, .bgra8Unorm] {
             for variant in [SourceVariant.texture2D, .nv12Array, .rgbaArray] {
@@ -229,6 +259,8 @@ public final class ASCIIRenderer {
         chromaTexture: MTLTexture? = nil,
         sliceIndex: Int = 0,
         sourceDisplaySize: CGSize? = nil,
+        maskTexture: MTLTexture? = nil,
+        maskSliceIndex: Int = 0,
         renderPassDescriptor: MTLRenderPassDescriptor,
         drawable: MTLDrawable?,
         viewportSize: CGSize,
@@ -289,9 +321,27 @@ public final class ASCIIRenderer {
             glyphCount: atlas.glyphCount,
             config: config
         )
-        var slice = UInt32(max(0, min(sliceIndex, max(0, sourceTexture.arrayLength - 1))))
+        let clampedSourceSlice = UInt32(max(0, min(sliceIndex, max(0, sourceTexture.arrayLength - 1))))
+        let clampedMaskSlice: UInt32
+        let boundMask: MTLTexture
+        let hasMask: UInt32
+        if let maskTexture, maskTexture.textureType == .type2DArray {
+            boundMask = maskTexture
+            clampedMaskSlice = UInt32(max(0, min(maskSliceIndex, max(0, maskTexture.arrayLength - 1))))
+            hasMask = 1
+        } else {
+            boundMask = dummyMaskTexture
+            clampedMaskSlice = 0
+            hasMask = 0
+        }
+        var maskParams = SourceMaskParams(
+            sourceSlice: clampedSourceSlice,
+            maskSlice: clampedMaskSlice,
+            maskMode: config.maskMode.shaderCode,
+            hasMask: hasMask
+        )
 
-        // Pass 1: Compute per-cell luminance, glyph index, foreground color, and underlay.
+        // Pass 1: Compute per-cell luminance, mask, glyph index, foreground color, and underlay.
         guard let computeEncoder = commandBuffer.makeComputeCommandEncoder() else {
             completion?(0)
             throw RendererError.commandBufferFailed
@@ -303,11 +353,10 @@ public final class ASCIIRenderer {
         if variant == .nv12Array, let chromaTexture {
             computeEncoder.setTexture(chromaTexture, index: 3)
         }
+        computeEncoder.setTexture(boundMask, index: 4)
         computeEncoder.setSamplerState(sourceSampler, index: 0)
         computeEncoder.setBytes(&uniforms, length: MemoryLayout<ASCIIUniforms>.stride, index: 0)
-        if variant != .texture2D {
-            computeEncoder.setBytes(&slice, length: MemoryLayout<UInt32>.stride, index: 1)
-        }
+        computeEncoder.setBytes(&maskParams, length: MemoryLayout<SourceMaskParams>.stride, index: 1)
         let threadsPerGroup = MTLSize(width: 8, height: 8, depth: 1)
         let threadgroups = MTLSize(
             width: (columns + 7) / 8,
@@ -333,9 +382,7 @@ public final class ASCIIRenderer {
         renderEncoder.setFragmentSamplerState(sourceSampler, index: 0)
         renderEncoder.setFragmentSamplerState(glyphSampler, index: 1)
         renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<ASCIIUniforms>.stride, index: 0)
-        if variant != .texture2D {
-            renderEncoder.setFragmentBytes(&slice, length: MemoryLayout<UInt32>.stride, index: 1)
-        }
+        renderEncoder.setFragmentBytes(&maskParams, length: MemoryLayout<SourceMaskParams>.stride, index: 1)
         renderEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         renderEncoder.endEncoding()
 
@@ -366,6 +413,8 @@ public final class ASCIIRenderer {
         chromaTexture: MTLTexture? = nil,
         sliceIndex: Int = 0,
         sourceDisplaySize: CGSize? = nil,
+        maskTexture: MTLTexture? = nil,
+        maskSliceIndex: Int = 0,
         outputSize: CGSize,
         backingScaleFactor: CGFloat = 1.0,
         pixelFormat: MTLPixelFormat? = nil,
@@ -406,6 +455,8 @@ public final class ASCIIRenderer {
             chromaTexture: chromaTexture,
             sliceIndex: sliceIndex,
             sourceDisplaySize: sourceDisplaySize,
+            maskTexture: maskTexture,
+            maskSliceIndex: maskSliceIndex,
             renderPassDescriptor: pass,
             drawable: nil,
             viewportSize: CGSize(width: width, height: height),

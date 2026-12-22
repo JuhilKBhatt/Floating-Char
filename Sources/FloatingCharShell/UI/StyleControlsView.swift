@@ -21,6 +21,38 @@ struct StyleControlsView: View {
         VStack(alignment: .leading, spacing: 12) {
             InsetGroupCard {
                 HStack {
+                    SectionHeaderLabel(title: "ASCII Region", systemImage: "person.crop.rectangle")
+                    Spacer()
+                    if coordinator.isAnalyzingSubject {
+                        AppleStatusPill(
+                            text: String(format: "Analyzing %.0f%%", coordinator.subjectAnalysisProgress * 100),
+                            tint: .orange
+                        )
+                    }
+                }
+
+                Picker("ASCII Region", selection: $coordinator.config.maskMode) {
+                    ForEach(ASCIIMaskMode.allCases, id: \.self) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                if coordinator.config.maskMode != .full {
+                    Text(
+                        coordinator.config.maskMode == .subjectOnly
+                            ? "Renders ASCII art only on the subject while keeping a smooth, eye-friendly background."
+                            : "Renders ASCII art on the background while keeping the subject crisp and clear."
+                    )
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            InsetGroupCard {
+                HStack {
                     SectionHeaderLabel(title: "Visual Presets", systemImage: "sparkles")
                     Spacer()
                     Text("Keeps Fine-Tune")

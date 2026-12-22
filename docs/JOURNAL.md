@@ -27,7 +27,7 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.6.2 Occlusion Pausing Fix & `.dmg` Ready**: Fixed desktop occlusion detection so animated wallpapers reliably pause whenever `>= 85%` of each screen's usable workspace (`visibleFrame`, excluding Menu Bar and Dock) is covered by windows, and react immediately on app/Space switches. Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.6.2.dmg`. **43/43 tests passing.**
+- **v1.7.0 Subject-Only & Background-Only ASCII Masking Complete**: Added eye-friendly selective ASCII rendering (**Full Screen / Subject Only / Background**) across photos, animated GIFs, and videos using Apple's native Neural Engine `Vision` framework (`VNGenerateForegroundInstanceMaskRequest` with automatic saliency fallback), feathered two-pass Metal masking, and a native-resolution background video path. Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.7.0.dmg`. **46/46 tests passing.**
 - Measured dual-display (`3440×1440` + `1540×720`) `phys_footprint`: `10.2 MB` baseline, `140.1 MB` `Dreamy #pitstop.mov` (`48 MB` default, `384×118`), `145.7 MB` 4K60 `lost-signal-moewalls-com.mp4` (`48 MB` default, `320×98`), `146.7 MB` (`64 MB` max, `384×118`).
 - Next candidates (Post-v1 roadmap): Developer ID notarization & Homebrew Cask, drag-and-drop playlists, and background color controls.
 
@@ -45,6 +45,14 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-22 — v1.7.0 Subject-Only & Background-Only ASCII Masking (Apple Vision)
+- **Completed** (`feature/subject-only-ascii-mode`):
+  - **Core (`ASCIIConfig`, `AppVersion`)**: Added `ASCIIMaskMode` (`full`, `subjectOnly`, `backgroundOnly`, default `.full`, backward-compatible `Codable`) and bumped `AppVersion.marketing` to `1.7.0`.
+  - **Vision Mask Engine (`SubjectMaskGenerator`, `StaticPhotoLoader`, `VideoFrameProvider`)**: Added `SubjectMaskBank` (`.type2DArray`, `.r8Unorm`, `.private`) and `SubjectMaskGenerator` using `VNGenerateForegroundInstanceMaskRequest` with automatic `VNGenerateAttentionBasedSaliencyImageRequest` fallback for wide scenes (and radial fallback for flat synthetic textures). Raised photo cap to `2048 px` for crisp smooth backgrounds and exposed `VideoFrameProvider.currentTimeSeconds`.
+  - **Two-Pass Metal Masking (`ASCIIShader.metal`, `ASCIIRenderer`)**: Added 16-byte `SourceMaskParams` (`buffer(1)`) and `maskArray` (`texture(4)`), keeping `ASCIIUniforms` strictly `112 bytes`. Unmasked cells emit sentinel `meta.a = 2.0` to render pure smooth original media skipping glyph lookup; edge cells feather smoothly with whole un-clipped characters (`cellBg = mix(rawBg, meta.rgb, cellMask * 0.84h)`).
+  - **Coordinator & UI (`DesktopWindowController`, `LockScreenWallpaperSync`, `WallpaperCoordinator`, `StyleControlsView`)**: Added lazy on-demand mask baking with cancellation and progress pills (`Analyzing XX%`), automatic live native-resolution video playback when masked (returning to zero-decoder NV12 RAM replay in `Full Screen`), and the **ASCII Region** segmented card in **Style**.
+  - **Verification**: Visually inspected rendered `1920×1080` `Subject Only` snapshots of `ArchangelWarrior.jpeg`, `AstronautJellyfish.jpg`, and `Dreamy #pitstop.mov`; added unit/integration tests across all 4 modules (**46/46 tests passing**); rebuilt `dist/Floating-Char-1.7.0.dmg`.
 
 ### 2026-12-21 — v1.6.2 Fixed Desktop Occlusion Pausing (`visibleFrame` + `85%` Threshold)
 - **Root Cause**: `SystemMonitor.pollOcclusion()` checked window coverage against full `CGDisplayBounds` (including the Menu Bar and Dock, which normal windows cannot cover) with a `95%` threshold, so tiled/maximized windows covering `97%` of the usable desktop only measured `88.7%` and never paused playback.

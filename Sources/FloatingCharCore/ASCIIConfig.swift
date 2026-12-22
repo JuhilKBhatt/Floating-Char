@@ -45,6 +45,29 @@ public enum CharacterRamp: Equatable, Hashable, Codable, Sendable {
     }
 }
 
+/// Controls which region of the frame renders as ASCII art versus smooth original media.
+public enum ASCIIMaskMode: String, CaseIterable, Equatable, Hashable, Codable, Sendable {
+    case full
+    case subjectOnly
+    case backgroundOnly
+
+    public var displayName: String {
+        switch self {
+        case .full: "Full Screen"
+        case .subjectOnly: "Subject Only"
+        case .backgroundOnly: "Background"
+        }
+    }
+
+    public var shaderCode: UInt32 {
+        switch self {
+        case .full: 0
+        case .subjectOnly: 1
+        case .backgroundOnly: 2
+        }
+    }
+}
+
 /// Output coloring mode applied in the Metal ASCII shader.
 public enum ColorMode: String, CaseIterable, Equatable, Hashable, Codable, Sendable {
     case fullColor
@@ -241,6 +264,7 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
         didSet { cellWidth = cellWidth.clamped(to: Self.cellWidthRange) }
     }
     public var colorMode: ColorMode
+    public var maskMode: ASCIIMaskMode
     public var colorDepth: ColorDepth
     public var palette: ColorPalette
     public var scalingMode: ScalingMode
@@ -279,6 +303,7 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
         ramp: CharacterRamp = .dense,
         cellWidth: Double = HDDensityPreset.hd.cellWidthPoints,
         colorMode: ColorMode = .fullColor,
+        maskMode: ASCIIMaskMode = .full,
         colorDepth: ColorDepth = .tenBit,
         palette: ColorPalette = .cyberpunk,
         scalingMode: ScalingMode = .fill,
@@ -304,6 +329,7 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
         }
         self.cellWidth = cellWidth.clamped(to: Self.cellWidthRange)
         self.colorMode = colorMode
+        self.maskMode = maskMode
         self.colorDepth = colorDepth
         self.palette = palette
         self.scalingMode = scalingMode
@@ -330,6 +356,7 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
             ramp: try container.decodeIfPresent(CharacterRamp.self, forKey: .ramp) ?? d.ramp,
             cellWidth: try container.decodeIfPresent(Double.self, forKey: .cellWidth) ?? d.cellWidth,
             colorMode: try container.decodeIfPresent(ColorMode.self, forKey: .colorMode) ?? d.colorMode,
+            maskMode: try container.decodeIfPresent(ASCIIMaskMode.self, forKey: .maskMode) ?? d.maskMode,
             colorDepth: try container.decodeIfPresent(ColorDepth.self, forKey: .colorDepth) ?? d.colorDepth,
             palette: try container.decodeIfPresent(ColorPalette.self, forKey: .palette) ?? d.palette,
             scalingMode: try container.decodeIfPresent(ScalingMode.self, forKey: .scalingMode) ?? d.scalingMode,

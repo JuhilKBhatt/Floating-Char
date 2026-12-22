@@ -692,4 +692,37 @@ struct FloatingCharShellTests {
         )
         #expect(occluded == [2, 3])
     }
+
+    @Test("WallpaperCoordinator generates subject mask lazily on static photo with zero active timer")
+    @MainActor
+    func coordinatorSubjectOnlyPhotoMask() async throws {
+        let suiteName = "FloatingCharMaskCoord-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempPNG = FileManager.default.temporaryDirectory.appendingPathComponent("fc-mask-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: tempPNG) }
+
+        var pixels = [UInt8](repeating: 200, count: 64 * 64 * 4)
+        let space = CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let ctx = try #require(CGContext(data: &pixels, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 256, space: space, bitmapInfo: info))
+        let img = try #require(ctx.makeImage())
+        let dest = try #require(CGImageDestinationCreateWithURL(tempPNG as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, img, nil)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let coordinator = WallpaperCoordinator(settingsStore: AppSettingsStore(defaults: defaults), attachDesktopWindows: false)
+        await coordinator.loadMedia(from: tempPNG, persistSelection: false)
+        let initialDraws = coordinator.drawCount
+
+        coordinator.config.maskMode = .subjectOnly
+        await coordinator.waitForSubjectMasksForTesting()
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        #expect(coordinator.isAnalyzingSubject == false)
+        #expect(coordinator.drawCount > initialDraws)
+        #expect(coordinator.hasActivePlaybackTimer == false)
+        coordinator.shutdown()
+    }
 }

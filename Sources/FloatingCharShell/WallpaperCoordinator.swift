@@ -64,6 +64,13 @@ private final class MediaSession {
     var videoProvider: VideoFrameProvider?
     var scopedURL: URL?
 
+    var singleMaskTexture: MTLTexture?
+    var maskBank: SubjectMaskBank?
+    var isEncodingMask: Bool = false
+    var maskEncodeProgress: Double = 0
+    var maskEncodeTask: Task<Void, Never>?
+    var cancelMaskFlag: AtomicFlag?
+
     var currentTexture: MTLTexture? {
         if let staticTexture { return staticTexture }
         if let ramBank { return ramBank.primaryTexture }
@@ -71,29 +78,54 @@ private final class MediaSession {
     }
 
     func makePayload(
+        maskMode: ASCIIMaskMode,
         viewportRegion: ViewportRegion = .full,
         framingViewportSize: CGSize? = nil
     ) -> DisplayDrawPayload? {
+        let useMask = maskMode != .full
+        let resolvedMaskTex: MTLTexture? = useMask ? (maskBank?.textureArray ?? singleMaskTexture) : nil
+
         if let staticTexture {
             return DisplayDrawPayload(
                 sourceTexture: staticTexture,
+                maskTexture: resolvedMaskTex,
+                maskSliceIndex: 0,
+                viewportRegion: viewportRegion,
+                framingViewportSize: framingViewportSize
+            )
+        }
+        // In Subject Only / Background mode, prefer native-resolution VideoFrameProvider so the non-ASCII region stays sharp.
+        if useMask, kind == .video, let videoProvider, let tex = videoProvider.currentTexture {
+            let maskSlice = maskBank?.sliceIndex(forTime: videoProvider.currentTimeSeconds) ?? 0
+            return DisplayDrawPayload(
+                sourceTexture: tex,
+                maskTexture: resolvedMaskTex,
+                maskSliceIndex: maskSlice,
                 viewportRegion: viewportRegion,
                 framingViewportSize: framingViewportSize
             )
         }
         if let ramBank {
+            let maskSlice = maskBank?.sliceIndex(forFrame: ramFrameIndex) ?? 0
             return DisplayDrawPayload(
                 sourceTexture: ramBank.primaryTexture,
                 chromaTexture: ramBank.chromaTexture,
                 sliceIndex: ramBank.sliceIndex(at: ramFrameIndex),
                 sourceDisplaySize: ramBank.displayAspectSize,
+                maskTexture: resolvedMaskTex,
+                maskSliceIndex: maskSlice,
                 viewportRegion: viewportRegion,
                 framingViewportSize: framingViewportSize
             )
         }
         if let tex = currentGIFTexture ?? videoProvider?.currentTexture {
+            let maskSlice = (kind == .video && videoProvider != nil)
+                ? (maskBank?.sliceIndex(forTime: videoProvider!.currentTimeSeconds) ?? 0)
+                : (maskBank?.sliceIndex(forFrame: ramFrameIndex) ?? 0)
             return DisplayDrawPayload(
                 sourceTexture: tex,
+                maskTexture: resolvedMaskTex,
+                maskSliceIndex: maskSlice,
                 viewportRegion: viewportRegion,
                 framingViewportSize: framingViewportSize
             )
@@ -143,6 +175,15 @@ private final class MediaSession {
         ramEncodeProgress = 0
     }
 
+    func cancelMaskEncode() {
+        cancelMaskFlag?.setTrue()
+        cancelMaskFlag = nil
+        maskEncodeTask?.cancel()
+        maskEncodeTask = nil
+        isEncodingMask = false
+        maskEncodeProgress = 0
+    }
+
     func stopLiveDecoders() {
         videoProvider?.stop()
         videoProvider = nil
@@ -154,7 +195,10 @@ private final class MediaSession {
 
     func release() {
         cancelBackgroundEncode()
+        cancelMaskEncode()
         stopLiveDecoders()
+        singleMaskTexture = nil
+        maskBank = nil
         ramBank = nil
         ramFrameIndex = 0
         nextFrameDeadline = 0
@@ -211,6 +255,10 @@ public final class WallpaperCoordinator: ObservableObject {
                 syncPlaybackState()
             }
 
+            if oldValue.maskMode != config.maskMode {
+                handleMaskModeChanged(from: oldValue.maskMode, to: config.maskMode)
+            }
+
             redrawCurrentFrameNow(allDisplays: true)
 
             if oldValue.syncLockScreenWallpaper != config.syncLockScreenWallpaper {
@@ -256,6 +304,8 @@ public final class WallpaperCoordinator: ObservableObject {
     @Published public private(set) var ramEncodeProgress: Double = 0
     @Published public private(set) var isReplayingFromRAM: Bool = false
     @Published public private(set) var ramBankMemoryMB: Double = 0
+    @Published public private(set) var isAnalyzingSubject: Bool = false
+    @Published public private(set) var subjectAnalysisProgress: Double = 0
     @Published public private(set) var launchAtLoginEnabled: Bool = false
     @Published public private(set) var lockScreenSyncStatus: String = "Idle"
     @Published public private(set) var isSyncingLockScreen: Bool = false
@@ -695,6 +745,7 @@ public final class WallpaperCoordinator: ObservableObject {
             syncPlaybackState()
             redrawCurrentFrameNow(allDisplays: true)
             scheduleLockScreenSync()
+            ensureSubjectMasksIfNeeded()
         } catch {
             guard primaryLoadGeneration == generation else { return }
             isLoadingMedia = false
@@ -736,6 +787,7 @@ public final class WallpaperCoordinator: ObservableObject {
             syncPlaybackState()
             redrawCurrentFrameNow(allDisplays: true)
             scheduleLockScreenSync()
+            ensureSubjectMasksIfNeeded()
         } catch {
             guard perDisplayLoadGenerations[uuid] == nextGen else { return }
             isLoadingMedia = false
@@ -1001,8 +1053,10 @@ public final class WallpaperCoordinator: ObservableObject {
                     session.ramBank = bank
                     session.ramFrameIndex = 0
                     session.nextFrameDeadline = ProcessInfo.processInfo.systemUptime + bank.duration(at: 0)
-                    // Completely shut down AVPlayer & VTDecoderXPCService once baked in GPU RAM.
-                    session.stopLiveDecoders()
+                    // Keep AVPlayer alive when Subject Only / Background mode needs full-resolution video backgrounds.
+                    if self.config.maskMode == .full {
+                        session.stopLiveDecoders()
+                    }
                     let durationText = durationSeconds > 0 ? String(format: "%.0fs · ", durationSeconds) : ""
                     session.detailText = String(
                         format: "%dx%d · %@%.0f FPS · RAM %.0f MB",
@@ -1050,6 +1104,209 @@ public final class WallpaperCoordinator: ObservableObject {
         for session in perDisplaySessions.values {
             while let task = session.encodeTask {
                 await task.value
+            }
+        }
+    }
+
+    /// Awaits completion of any in-flight Vision subject mask tasks (used by unit tests).
+    internal func waitForSubjectMasksForTesting() async {
+        while let task = primarySession.maskEncodeTask {
+            await task.value
+        }
+        for session in perDisplaySessions.values {
+            while let task = session.maskEncodeTask {
+                await task.value
+            }
+        }
+    }
+
+    private func handleMaskModeChanged(from oldMode: ASCIIMaskMode, to newMode: ASCIIMaskMode) {
+        guard let device = renderer?.device else { return }
+        if newMode != .full {
+            ensureSubjectMasksIfNeeded()
+            // Re-open high-res live video provider so non-ASCII background isn't limited to anisotropic NV12 RAM bank.
+            let sessions = activeMediaSessions()
+            for session in sessions where session.kind == .video && session.videoProvider == nil {
+                guard let url = session.url else { continue }
+                let preferDeep = config.colorDepth.usesDeepColorPipeline
+                Task { @MainActor [weak self, weak session] in
+                    guard let self, let session, session.url == url, self.config.maskMode != .full else { return }
+                    guard let provider = try? await VideoFrameProvider(url: url, device: device, preferDeepColor: preferDeep) else { return }
+                    guard session.url == url, self.config.maskMode != .full else {
+                        provider.stop()
+                        return
+                    }
+                    session.videoProvider = provider
+                    if self.decision.shouldAnimate {
+                        provider.play()
+                    }
+                    self.syncPlaybackState()
+                    self.redrawCurrentFrameNow(allDisplays: true)
+                }
+            }
+        } else if oldMode != .full {
+            // Returning to Full Screen restores zero-decoder NV12 RAM replay when a RAM bank is ready.
+            for session in activeMediaSessions() where session.kind == .video {
+                if session.ramBank != nil {
+                    session.stopLiveDecoders()
+                }
+            }
+            refreshRAMStatus()
+            syncPlaybackState()
+        }
+    }
+
+    private func activeMediaSessions() -> [MediaSession] {
+        var list: [MediaSession] = [primarySession]
+        if displaySelection.wallpaperMode == .separate {
+            list.append(contentsOf: perDisplaySessions.values)
+        }
+        return list
+    }
+
+    private func ensureSubjectMasksIfNeeded() {
+        guard config.maskMode != .full, let device = renderer?.device else { return }
+        for session in activeMediaSessions() {
+            guard let url = session.url, let kind = session.kind else { continue }
+            switch kind {
+            case .photo:
+                guard session.singleMaskTexture == nil, !session.isEncodingMask else { continue }
+                startPhotoMaskTask(session: session, url: url, device: device)
+            case .gif:
+                guard session.maskBank == nil, !session.isEncodingMask else { continue }
+                startGIFMaskTask(session: session, url: url, device: device)
+            case .video:
+                guard session.maskBank == nil, !session.isEncodingMask else { continue }
+                startVideoMaskTask(session: session, url: url, device: device)
+            }
+        }
+    }
+
+    private func refreshMaskStatus() {
+        let encoding = activeMediaSessions().filter(\.isEncodingMask)
+        isAnalyzingSubject = !encoding.isEmpty
+        subjectAnalysisProgress = encoding.first?.maskEncodeProgress ?? 0
+    }
+
+    private func startPhotoMaskTask(session: MediaSession, url: URL, device: MTLDevice) {
+        let sendableDevice = SendableDevice(device: device)
+        let cancelFlag = AtomicFlag()
+        session.cancelMaskFlag = cancelFlag
+        session.isEncodingMask = true
+        session.maskEncodeProgress = 0.25
+        refreshMaskStatus()
+
+        session.maskEncodeTask = Task.detached(priority: .userInitiated) { [weak self, weak session] in
+            let maskTex = try? SubjectMaskGenerator.generatePhotoMaskTexture(from: url, device: sendableDevice.device)
+            let wrapped = maskTex.map { SendableTexture(texture: $0) }
+            await MainActor.run { [weak self, weak session] in
+                guard let self, let session, !cancelFlag.get(), session.url == url else { return }
+                session.isEncodingMask = false
+                session.maskEncodeProgress = wrapped != nil ? 1.0 : 0
+                session.maskEncodeTask = nil
+                session.cancelMaskFlag = nil
+                if let wrapped {
+                    session.singleMaskTexture = wrapped.texture
+                    self.redrawCurrentFrameNow(allDisplays: true)
+                    self.scheduleLockScreenSync()
+                }
+                self.refreshMaskStatus()
+            }
+        }
+    }
+
+    private func startGIFMaskTask(session: MediaSession, url: URL, device: MTLDevice) {
+        let sendableDevice = SendableDevice(device: device)
+        let cancelFlag = AtomicFlag()
+        session.cancelMaskFlag = cancelFlag
+        session.isEncodingMask = true
+        session.maskEncodeProgress = 0
+        refreshMaskStatus()
+
+        let progressHandler: @Sendable (Double) -> Void = { [weak self, weak session] progress in
+            guard !cancelFlag.get() else { return }
+            Task { @MainActor [weak self, weak session] in
+                guard let self, let session, !cancelFlag.get(), session.url == url else { return }
+                session.maskEncodeProgress = progress
+                self.refreshMaskStatus()
+            }
+        }
+
+        session.maskEncodeTask = Task.detached(priority: .utility) { [weak self, weak session] in
+            if let firstTex = try? SubjectMaskGenerator.generatePhotoMaskTexture(from: url, device: sendableDevice.device, dimension: 256) {
+                let wrapped = SendableTexture(texture: firstTex)
+                await MainActor.run { [weak self, weak session] in
+                    guard let self, let session, !cancelFlag.get(), session.url == url else { return }
+                    session.singleMaskTexture = wrapped.texture
+                    self.redrawCurrentFrameNow(allDisplays: true)
+                }
+            }
+            let bank = try? await SubjectMaskGenerator.encodeGIFMaskBank(
+                url: url,
+                device: sendableDevice.device,
+                onProgress: progressHandler,
+                isCancelled: { cancelFlag.get() }
+            )
+            await MainActor.run { [weak self, weak session] in
+                guard let self, let session, !cancelFlag.get(), session.url == url else { return }
+                session.isEncodingMask = false
+                session.maskEncodeProgress = bank != nil ? 1.0 : 0
+                session.maskEncodeTask = nil
+                session.cancelMaskFlag = nil
+                if let bank {
+                    session.maskBank = bank
+                    self.redrawCurrentFrameNow(allDisplays: true)
+                    self.scheduleLockScreenSync()
+                }
+                self.refreshMaskStatus()
+            }
+        }
+    }
+
+    private func startVideoMaskTask(session: MediaSession, url: URL, device: MTLDevice) {
+        let sendableDevice = SendableDevice(device: device)
+        let cancelFlag = AtomicFlag()
+        session.cancelMaskFlag = cancelFlag
+        session.isEncodingMask = true
+        session.maskEncodeProgress = 0
+        refreshMaskStatus()
+
+        let progressHandler: @Sendable (Double) -> Void = { [weak self, weak session] progress in
+            guard !cancelFlag.get() else { return }
+            Task { @MainActor [weak self, weak session] in
+                guard let self, let session, !cancelFlag.get(), session.url == url else { return }
+                session.maskEncodeProgress = progress
+                self.refreshMaskStatus()
+            }
+        }
+
+        session.maskEncodeTask = Task.detached(priority: .utility) { [weak self, weak session] in
+            if let initialTex = try? await SubjectMaskGenerator.generateInitialVideoMaskTexture(from: url, device: sendableDevice.device) {
+                let wrapped = SendableTexture(texture: initialTex)
+                await MainActor.run { [weak self, weak session] in
+                    guard let self, let session, !cancelFlag.get(), session.url == url else { return }
+                    session.singleMaskTexture = wrapped.texture
+                    self.redrawCurrentFrameNow(allDisplays: true)
+                }
+            }
+            let bank = try? await SubjectMaskGenerator.encodeVideoMaskBank(
+                url: url,
+                device: sendableDevice.device,
+                onProgress: progressHandler,
+                isCancelled: { cancelFlag.get() }
+            )
+            await MainActor.run { [weak self, weak session] in
+                guard let self, let session, !cancelFlag.get(), session.url == url else { return }
+                session.isEncodingMask = false
+                session.maskEncodeProgress = bank != nil ? 1.0 : 0
+                session.maskEncodeTask = nil
+                session.cancelMaskFlag = nil
+                if let bank {
+                    session.maskBank = bank
+                    self.redrawCurrentFrameNow(allDisplays: true)
+                    self.scheduleLockScreenSync()
+                }
+                self.refreshMaskStatus()
             }
         }
     }
@@ -1178,7 +1435,15 @@ public final class WallpaperCoordinator: ObservableObject {
             sessionsToTick.append(contentsOf: perDisplaySessions.values)
         }
 
+        let useLiveVideoForMask = config.maskMode != .full
         for session in sessionsToTick {
+            if useLiveVideoForMask, session.kind == .video, let provider = session.videoProvider {
+                if provider.copyLatestFrame() != nil {
+                    anyUpdated = true
+                }
+                continue
+            }
+
             if let bank = session.ramBank {
                 if now >= session.nextFrameDeadline {
                     session.ramFrameIndex = (session.ramFrameIndex + 1) % bank.frameCount
@@ -1243,10 +1508,11 @@ public final class WallpaperCoordinator: ObservableObject {
         enabled: [DisplayDescriptor]
     ) -> (DisplayDescriptor) -> DisplayDrawPayload? {
         let unionFrame = (mode == .span) ? DisplaySpanLayout.unionFrame(of: enabled) : .zero
+        let maskMode = config.maskMode
         return { descriptor in
             switch mode {
             case .mirror:
-                return self.primarySession.makePayload()
+                return self.primarySession.makePayload(maskMode: maskMode)
             case .span:
                 let region = DisplaySpanLayout.viewportRegion(for: descriptor.frame, in: unionFrame)
                 let framingSize = CGSize(
@@ -1254,12 +1520,13 @@ public final class WallpaperCoordinator: ObservableObject {
                     height: unionFrame.height * descriptor.backingScaleFactor
                 )
                 return self.primarySession.makePayload(
+                    maskMode: maskMode,
                     viewportRegion: region,
                     framingViewportSize: framingSize
                 )
             case .separate:
                 let session = self.perDisplaySessions[descriptor.uuid] ?? self.primarySession
-                return session.makePayload()
+                return session.makePayload(maskMode: maskMode)
             }
         }
     }

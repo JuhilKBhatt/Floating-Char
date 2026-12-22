@@ -254,6 +254,38 @@ struct FloatingCharMediaTests {
         #expect(movOut.width == 128 && movOut.height == 128)
     }
 
+    @Test("SubjectMaskGenerator creates bounded type2DArray r8Unorm masks for photo, GIF, and MOV")
+    func subjectMaskGeneratorPhotoGIFAndVideo() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pngURL = dir.appendingPathComponent("subj.png")
+        let gifURL = dir.appendingPathComponent("subj.gif")
+        let movURL = dir.appendingPathComponent("subj.mov")
+        try writePNG(to: pngURL, width: 64, height: 64, r: 180, g: 90, b: 200)
+        try writeAnimatedGIF(to: gifURL)
+        try await writeTinyMOV(to: movURL)
+
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let photoMask = try SubjectMaskGenerator.generatePhotoMaskTexture(from: pngURL, device: device, dimension: 64)
+        #expect(photoMask.textureType == .type2DArray)
+        #expect(photoMask.pixelFormat == .r8Unorm)
+        #expect(photoMask.arrayLength == 1)
+
+        let gifBank = try #require(await SubjectMaskGenerator.encodeGIFMaskBank(url: gifURL, device: device, dimension: 64))
+        #expect(gifBank.textureArray.textureType == .type2DArray)
+        #expect(gifBank.textureArray.pixelFormat == .r8Unorm)
+        #expect(gifBank.frameCount == 2)
+        #expect(gifBank.memoryBytes > 0)
+
+        let movBank = try #require(await SubjectMaskGenerator.encodeVideoMaskBank(url: movURL, device: device, sampleFPS: 10, dimension: 64))
+        #expect(movBank.textureArray.textureType == .type2DArray)
+        #expect(movBank.textureArray.pixelFormat == .r8Unorm)
+        #expect(movBank.frameCount >= 1)
+        #expect(movBank.memoryBytes > 0)
+        #expect(movBank.sliceIndex(forTime: 0.0) == 0)
+    }
+
     @Test("VideoFrameProvider loops seamlessly via zero-tolerance replay and supports manual replayFromStart")
     @MainActor
     func videoFastReplayLooping() async throws {

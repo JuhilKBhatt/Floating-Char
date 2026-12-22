@@ -6,7 +6,7 @@ import Metal
 /// Decodes and downsamples a static photo once via `ImageIO` into an `MTLTexture` capped for
 /// ASCII cell sampling so static photos stay well under strict memory budgets.
 public enum StaticPhotoLoader {
-    public static let defaultMaxPixelDimension = 1600
+    public static let defaultMaxPixelDimension = 2048
 
     public static func loadTexture(
         from url: URL,

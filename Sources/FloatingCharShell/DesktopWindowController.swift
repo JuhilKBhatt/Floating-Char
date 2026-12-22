@@ -13,6 +13,8 @@ public struct DisplayDrawPayload {
     public let chromaTexture: MTLTexture?
     public let sliceIndex: Int
     public let sourceDisplaySize: CGSize?
+    public let maskTexture: MTLTexture?
+    public let maskSliceIndex: Int
     public let viewportRegion: ViewportRegion
     public let framingViewportSize: CGSize?
 
@@ -21,6 +23,8 @@ public struct DisplayDrawPayload {
         chromaTexture: MTLTexture? = nil,
         sliceIndex: Int = 0,
         sourceDisplaySize: CGSize? = nil,
+        maskTexture: MTLTexture? = nil,
+        maskSliceIndex: Int = 0,
         viewportRegion: ViewportRegion = .full,
         framingViewportSize: CGSize? = nil
     ) {
@@ -28,6 +32,8 @@ public struct DisplayDrawPayload {
         self.chromaTexture = chromaTexture
         self.sliceIndex = sliceIndex
         self.sourceDisplaySize = sourceDisplaySize
+        self.maskTexture = maskTexture
+        self.maskSliceIndex = maskSliceIndex
         self.viewportRegion = viewportRegion
         self.framingViewportSize = framingViewportSize
     }
@@ -409,6 +415,8 @@ public final class DesktopWindowController: NSObject {
                     chromaTexture: payload.chromaTexture,
                     sliceIndex: payload.sliceIndex,
                     sourceDisplaySize: payload.sourceDisplaySize,
+                    maskTexture: payload.maskTexture,
+                    maskSliceIndex: payload.maskSliceIndex,
                     renderPassDescriptor: passDescriptor,
                     drawable: drawable,
                     viewportSize: entry.metalView.metalLayer.drawableSize,

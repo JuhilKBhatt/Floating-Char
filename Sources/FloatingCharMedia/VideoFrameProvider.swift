@@ -25,6 +25,11 @@ public final class VideoFrameProvider {
     public private(set) var isPlaying: Bool = false
     public private(set) var loopCount: Int = 0
 
+    public var currentTimeSeconds: Double {
+        let s = playerItem.currentTime().seconds
+        return (s.isFinite && s >= 0) ? s : 0
+    }
+
     private static nonisolated func loadVideoMetadata(from url: URL) async throws -> (fps: Float, duration: CMTime, isDeepColorSource: Bool) {
         let asset = AVURLAsset(url: url)
         let tracks: [AVAssetTrack]

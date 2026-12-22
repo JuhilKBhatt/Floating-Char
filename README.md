@@ -4,7 +4,7 @@
 
 Built with **Swift 6**, **Metal**, **SwiftUI**, and **AppKit** — zero external dependencies, strict **< 200 MB RAM** footprint, and low CPU/battery impact.
 
-![Version](https://img.shields.io/badge/version-1.6.2-blue)
+![Version](https://img.shields.io/badge/version-1.7.0-blue)
 ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-6.0-orange)
 ![License](https://img.shields.io/badge/license-Apache%202.0-green)
@@ -17,6 +17,10 @@ Built with **Swift 6**, **Metal**, **SwiftUI**, and **AppKit** — zero external
   - **Static photos**: PNG, JPEG, HEIC, WebP, TIFF, and AVIF via `ImageIO` (16-bit Display P3, downsampled to `1600 px` for ASCII cell sampling; renders **1 frame** and idles at **0% CPU/GPU**).
   - **Animated GIFs**: Streaming `ImageIO` decode (`kCGImagePropertyGIFUnclampedDelayTime`, clamping `< 20ms` to `100ms`) baked into a GPU-private `rgba8Unorm` `type2DArray`.
   - **Local videos**: MP4 and MOV pre-encoded into compact hardware **NV12** (`r8Unorm` Y + half-res `rg8Unorm` CbCr, `1.5 B/px`) `type2DArray` GPU textures so `AVPlayer` and `VTDecoderXPCService` shut down completely during replay. Automatic zero-copy `AVFoundation` streaming fallback when RAM cache is `Off` or media exceeds the budget (`BGRA8` for 8-bit sources, `rgba16Float` for HDR/deep-color).
+- **Subject-Only & Background-Only ASCII Masking (Apple Vision Neural Engine)**
+  - Choose **Full Screen**, **Subject Only**, or **Background** in **Style → ASCII Region** across **photos, animated GIFs, and videos**.
+  - Uses `VNGenerateForegroundInstanceMaskRequest` with automatic `VNGenerateAttentionBasedSaliencyImageRequest` fallback so the foreground subject renders as crisp ASCII art over the smooth, eye-friendly original background (or vice versa) with feathered un-clipped glyph edges.
+  - Video masks are sampled into a compact `10 Hz` `160×160` GPU-private `.r8Unorm` `type2DArray` (~`3–5 MB`), while keeping native-resolution video backgrounds when masked.
 - **Two-Pass Metal GPU ASCII Pipeline**
   - Mipmapped `64×128` `type2DArray` glyph atlas rendered once via `CoreText` (LRU-cached by ramp + font; resizing never rebuilds glyphs).
   - **Pass 1 (`asciiCellCompute`)**: Runs once per ASCII cell — 2×2 box filter, 4-neighbor edge sharpness, perceptual luminance curve, tone/gamma, glyph selection, stroke-brightness lift, and ambient underlay.
@@ -101,7 +105,7 @@ docs/                                  # Shared engineering journal & architectu
 
 ## Download & Install (`.dmg`)
 
-1. Download **`Floating-Char-1.6.2.dmg`** from [GitHub Releases](https://github.com/JuhilKBhatt/Floating-Char/releases).
+1. Download **`Floating-Char-1.7.0.dmg`** from [GitHub Releases](https://github.com/JuhilKBhatt/Floating-Char/releases).
 2. Open the `.dmg` and drag **Floating-Char.app** into **Applications**.
 3. Launch **Floating-Char** from Applications (appears in the top menu bar).
 

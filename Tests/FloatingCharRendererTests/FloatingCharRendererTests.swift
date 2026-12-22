@@ -218,4 +218,58 @@ struct FloatingCharRendererTests {
         #expect(baseAvg.r > 80)
         #expect(boostAvg.r > baseAvg.r)
     }
+
+    @Test("Subject Only and Background mask modes isolate ASCII glyphs cleanly to the masked half")
+    func subjectOnlyAndBackgroundMasking() throws {
+        let renderer = try ASCIIRenderer()
+        let device = renderer.device
+
+        // Solid orange-ish source so smooth background is clearly distinguishable from monochrome white/black ASCII glyphs.
+        let src = try makeSolidTexture(device: device, width: 32, height: 32, r: 220, g: 110, b: 40)
+
+        let maskDesc = MTLTextureDescriptor()
+        maskDesc.textureType = .type2DArray
+        maskDesc.pixelFormat = .r8Unorm
+        maskDesc.width = 32
+        maskDesc.height = 1
+        maskDesc.arrayLength = 1
+        maskDesc.usage = [.shaderRead]
+        maskDesc.storageMode = .shared
+        let maskTex = try #require(device.makeTexture(descriptor: maskDesc))
+        var maskBytes = [UInt8](repeating: 0, count: 32)
+        for x in 16..<32 { maskBytes[x] = 255 } // left=0 (background), right=255 (subject)
+        maskTex.replace(region: MTLRegionMake2D(0, 0, 32, 1), mipmapLevel: 0, slice: 0, withBytes: maskBytes, bytesPerRow: 32, bytesPerImage: 32)
+
+        func halfVarianceRGB(_ bgra: [UInt8], width: Int, height: Int, rightHalf: Bool) -> Double {
+            let xStart = rightHalf ? width / 2 + 8 : 0
+            let xEnd = rightHalf ? width : width / 2 - 8
+            var sumR = 0.0, sumB = 0.0, n = 0.0
+            for y in 0..<height {
+                for x in xStart..<xEnd {
+                    let o = (y * width + x) * 4
+                    sumB += Double(bgra[o])
+                    sumR += Double(bgra[o + 2])
+                    n += 1
+                }
+            }
+            let meanR = sumR / n
+            let meanB = sumB / n
+            return abs(meanR - meanB) // Smooth orange source has large R-B delta; monochrome glyphs stay near 0!
+        }
+
+        let size = CGSize(width: 160, height: 80)
+        var subjCfg = ASCIIVisualConfig(ramp: .standard, cellWidth: 8, colorMode: .monochrome, maskMode: .subjectOnly, colorDepth: .eightBit, sharpness: 0, backgroundBleed: 0)
+        let subjOut = readBGRA(try renderer.renderOffscreen(sourceTexture: src, maskTexture: maskTex, maskSliceIndex: 0, outputSize: size, pixelFormat: .bgra8Unorm, config: subjCfg))
+        let subjLeftDelta = halfVarianceRGB(subjOut, width: 160, height: 80, rightHalf: false)
+        let subjRightDelta = halfVarianceRGB(subjOut, width: 160, height: 80, rightHalf: true)
+        #expect(subjLeftDelta > 120) // Pure smooth orange source
+        #expect(subjRightDelta < 35) // Monochrome ASCII glyphs (with 16% feathered underlay)
+
+        subjCfg.maskMode = .backgroundOnly
+        let bgOut = readBGRA(try renderer.renderOffscreen(sourceTexture: src, maskTexture: maskTex, maskSliceIndex: 0, outputSize: size, pixelFormat: .bgra8Unorm, config: subjCfg))
+        let bgLeftDelta = halfVarianceRGB(bgOut, width: 160, height: 80, rightHalf: false)
+        let bgRightDelta = halfVarianceRGB(bgOut, width: 160, height: 80, rightHalf: true)
+        #expect(bgLeftDelta < 35)    // Monochrome ASCII background (with 16% feathered underlay)
+        #expect(bgRightDelta > 120)  // Pure smooth orange subject
+    }
 }

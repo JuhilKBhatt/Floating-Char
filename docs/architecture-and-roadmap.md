@@ -16,6 +16,7 @@
   - **Graceful error handling**: Typed errors for missing, corrupt, zero-dimension, or unsupported media files without crashing.
 
 - **ASCII Visual Engine (v1.4 Two-Pass Low-Energy HD 10-Bit/16-Bit)**
+  - **Subject-Only & Background-Only ASCII masking (v1.7.0)**: Native Neural Engine `Vision` (`VNGenerateForegroundInstanceMaskRequest` with automatic saliency fallback) renders crisp ASCII only on the subject or background across photos, GIFs, and videos while keeping the opposite region smooth original media.
   - **Two-pass Metal pipeline**: Pass 1 (`asciiCellCompute`) computes 2×2 box filtering, 4-neighbor sharpness, perceptual luminance curve, glyph index, foreground color, and ambient underlay once per cell into LRU-cached `.private` `.rgba16Float` grids. Pass 2 (`asciiFragment`) composites mipmapped glyph slices using FP16 color math with early exit on unlit pixels and TBDR `loadAction = .dontCare`.
   - **Mipmapped 2D-array glyph atlas**: `64×128` per-glyph slices (`r8Unorm`, 7 mip levels, LRU-cached by ramp + font so resizing never rebuilds glyphs).
   - **Character ramps & fonts**: Built-in presets (`Dense`, `Standard`, `Minimal`, `Blocks`, `Custom`) and monospace font picker (`Menlo`, `SF Mono`, `Monaco`, `Courier New`, `Andale Mono`).

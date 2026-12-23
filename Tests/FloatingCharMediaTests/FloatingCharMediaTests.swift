@@ -286,6 +286,120 @@ struct FloatingCharMediaTests {
         #expect(movBank.sliceIndex(forTime: 0.0) == 0)
     }
 
+    @Test("MatteDiskCache round-trips LZFSE mattes, invalidates mismatched dimensions, and clears cleanly")
+    func matteDiskCacheRoundTrip() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mediaURL = dir.appendingPathComponent("wallpaper.png")
+        try writePNG(to: mediaURL, width: 32, height: 32, r: 100, g: 120, b: 140)
+        let cache = MatteDiskCache(cacheDirectory: dir.appendingPathComponent("cache"))
+
+        var raw = [UInt8](repeating: 0, count: 16 * 16 * 2)
+        for i in 0..<raw.count { raw[i] = UInt8((i * 13) % 256) }
+        let rawData = Data(raw)
+
+        cache.save(
+            mediaURL: mediaURL,
+            backend: .birefNetLite,
+            width: 16,
+            height: 16,
+            sliceCount: 2,
+            sampleFPS: 5.0,
+            rawBytes: rawData
+        )
+        #expect(cache.totalSizeBytes() > 0)
+
+        let loaded = try #require(cache.load(
+            mediaURL: mediaURL,
+            backend: .birefNetLite,
+            width: 16,
+            height: 16,
+            sampleFPS: 5.0
+        ))
+        #expect(loaded.width == 16)
+        #expect(loaded.height == 16)
+        #expect(loaded.sliceCount == 2)
+        #expect(loaded.sampleFPS == 5.0)
+        #expect(loaded.rawBytes == rawData)
+
+        // Different backend or dimension misses cache.
+        #expect(cache.load(mediaURL: mediaURL, backend: .appleVision, width: 16, height: 16, sampleFPS: 5.0) == nil)
+        #expect(cache.load(mediaURL: mediaURL, backend: .birefNetLite, width: 32, height: 32, sampleFPS: 5.0) == nil)
+
+        cache.clearAll()
+        #expect(cache.totalSizeBytes() == 0)
+    }
+
+    @Test("BiRefNetMattingEngine temporal EMA smooths small motion and resets on scene cuts")
+    func temporalEMAAndInterpolation() throws {
+        let prev = [UInt8](repeating: 100, count: 16)
+        let smallMove = [UInt8](repeating: 140, count: 16) // delta = 40/255 (~0.157 < 0.22)
+        let smoothed = BiRefNetMattingEngine.applyTemporalEMA(current: smallMove, previous: prev, currentWeight: 0.72, sceneCutThreshold: 0.22)
+        #expect(smoothed[0] == 129) // round(0.72 * 140 + 0.28 * 100) = round(128.8) = 129
+
+        let hardCut = [UInt8](repeating: 250, count: 16) // delta = 150/255 (~0.588 > 0.22)
+        let reset = BiRefNetMattingEngine.applyTemporalEMA(current: hardCut, previous: prev, currentWeight: 0.72, sceneCutThreshold: 0.22)
+        #expect(reset[0] == 250)
+
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let desc = MTLTextureDescriptor()
+        desc.textureType = .type2DArray
+        desc.pixelFormat = .r8Unorm
+        desc.width = 4
+        desc.height = 4
+        desc.arrayLength = 3
+        desc.usage = [.shaderRead]
+        desc.storageMode = .shared
+        let tex = try #require(device.makeTexture(descriptor: desc))
+        let bank = SubjectMaskBank(textureArray: tex, frameCount: 3, sampleFPS: 5.0, memoryBytes: 48)
+        let mid = bank.interpolatedSlices(forTime: 0.3) // 1.5 -> slice 1 & 2, blend 0.5
+        #expect(mid.slice0 == 1)
+        #expect(mid.slice1 == 2)
+        #expect(abs(mid.blend - 0.5) < 0.001)
+        let wrap = bank.interpolatedSlices(forTime: 0.55) // 2.75 -> slice 2 & 0, blend 0.75
+        #expect(wrap.slice0 == 2)
+        #expect(wrap.slice1 == 0)
+        #expect(abs(wrap.blend - 0.75) < 0.001)
+    }
+
+    @Test("BiRefNetWorkerCLI validates arguments cleanly and makeMaskBank uploads cached slices")
+    func workerCLIValidationAndMaskBankUpload() async throws {
+        #expect(BiRefNetWorkerCLI.parseArguments(["FloatingCharApp", "--matte-worker"]) == nil)
+        let badExit = await BiRefNetWorkerCLI.run(arguments: ["FloatingCharApp", "--matte-worker"])
+        #expect(badExit == 2)
+
+        let parsed = try #require(BiRefNetWorkerCLI.parseArguments([
+            "FloatingCharApp",
+            "--matte-worker",
+            "--kind", "video",
+            "--input", "/tmp/in.mp4",
+            "--model", "/tmp/model.mlmodelc",
+            "--dim", "256",
+            "--sample-fps", "3.5",
+            "--out", "/tmp/out.bin"
+        ]))
+        #expect(parsed.kind == .video)
+        #expect(parsed.dimension == 256)
+        #expect(parsed.sampleFPS == 3.5)
+
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let bytes = Data(repeating: 200, count: 16 * 16 * 3)
+        let bank = try SubjectMaskGenerator.makeMaskBank(
+            from: bytes,
+            width: 16,
+            height: 16,
+            sliceCount: 3,
+            sampleFPS: 3.5,
+            device: device
+        )
+        #expect(bank.frameCount == 3)
+        #expect(bank.textureArray.textureType == .type2DArray)
+        #expect(bank.textureArray.storageMode == .private)
+        #expect(bank.sampleFPS == 3.5)
+        #expect(bank.memoryBytes == 16 * 16 * 3)
+    }
+
     @Test("VideoFrameProvider loops seamlessly via zero-tolerance replay and supports manual replayFromStart")
     @MainActor
     func videoFastReplayLooping() async throws {

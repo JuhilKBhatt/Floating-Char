@@ -79,10 +79,11 @@ struct FloatingCharRendererTests {
         return (sumR / n, sumG / n, sumB / n)
     }
 
-    @Test("ASCIIUniforms stride matches Metal struct layout (112 bytes)")
+    @Test("ASCIIUniforms stride matches Metal struct layout (112 bytes) and SourceMaskParams is 32 bytes")
     func uniformsLayout() {
         #expect(MemoryLayout<ASCIIUniforms>.stride == 112)
         #expect(MemoryLayout<ASCIIUniforms>.alignment == 16)
+        #expect(MemoryLayout<ASCIIRenderer.SourceMaskParams>.stride == 32)
     }
 
     @Test("GlyphAtlasBuilder builds mipmapped 64x128 2D-array atlas and caches across cell sizes")
@@ -271,5 +272,76 @@ struct FloatingCharRendererTests {
         let bgRightDelta = halfVarianceRGB(bgOut, width: 160, height: 80, rightHalf: true)
         #expect(bgLeftDelta < 35)    // Monochrome ASCII background (with 16% feathered underlay)
         #expect(bgRightDelta > 120)  // Pure smooth orange subject
+    }
+
+    @Test("Per-pixel alpha mask leaves diagonal background untouched and keeps fullColor subject glowing")
+    func perPixelDiagonalAlphaMaskAndFullColorBackdrop() throws {
+        let renderer = try ASCIIRenderer()
+        let device = renderer.device
+
+        // Bright golden/white source mimicking Archangel wings against a bright sky.
+        let src = try makeSolidTexture(device: device, width: 64, height: 64, r: 235, g: 190, b: 120)
+
+        let maskDesc = MTLTextureDescriptor()
+        maskDesc.textureType = .type2DArray
+        maskDesc.pixelFormat = .r8Unorm
+        maskDesc.width = 160
+        maskDesc.height = 80
+        maskDesc.arrayLength = 1
+        maskDesc.usage = [.shaderRead]
+        maskDesc.storageMode = .shared
+        let maskTex = try #require(device.makeTexture(descriptor: maskDesc))
+        var maskBytes = [UInt8](repeating: 0, count: 160 * 80)
+        // Diagonal boundary inside a large 20px-wide cell so any cell-box bleed is immediately exposed.
+        for y in 0..<80 {
+            for x in 0..<160 {
+                maskBytes[y * 160 + x] = (x > y * 2) ? 255 : 0
+            }
+        }
+        maskTex.replace(
+            region: MTLRegionMake2D(0, 0, 160, 80),
+            mipmapLevel: 0,
+            slice: 0,
+            withBytes: maskBytes,
+            bytesPerRow: 160,
+            bytesPerImage: 160 * 80
+        )
+
+        let cfg = ASCIIVisualConfig(
+            ramp: .standard,
+            cellWidth: 20,
+            colorMode: .fullColor,
+            maskMode: .subjectOnly,
+            subjectBackdrop: 0.84,
+            colorDepth: .eightBit,
+            sharpness: 0,
+            backgroundBleed: 0
+        )
+        let out = readBGRA(try renderer.renderOffscreen(
+            sourceTexture: src,
+            maskTexture: maskTex,
+            maskSliceIndex: 0,
+            outputSize: CGSize(width: 160, height: 80),
+            pixelFormat: .bgra8Unorm,
+            config: cfg
+        ))
+
+        // Pixel at (x=10, y=10) lies in the SAME cell [0,20]x[0,40] as masked pixels (x=18,y=5),
+        // yet sits outside the diagonal mask (10 <= 20). Per-pixel masking must leave it pure rawBg!
+        let bgOffset = (10 * 160 + 10) * 4
+        #expect(abs(Int(out[bgOffset + 2]) - 235) <= 2) // R
+        #expect(abs(Int(out[bgOffset + 1]) - 190) <= 2) // G
+        #expect(abs(Int(out[bgOffset]) - 120) <= 2)     // B
+
+        // Inside the bright masked region (x=130, y=10), fullColor backdrop must stay warm and glowing (not crushed black).
+        var sumR = 0.0, n = 0.0
+        for y in 4..<20 {
+            for x in 110..<150 {
+                let o = (y * 160 + x) * 4
+                sumR += Double(out[o + 2])
+                n += 1
+            }
+        }
+        #expect(sumR / n > 100.0)
     }
 }

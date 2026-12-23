@@ -27,8 +27,9 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.7.0 Subject-Only & Background-Only ASCII Masking Complete**: Added eye-friendly selective ASCII rendering (**Full Screen / Subject Only / Background**) across photos, animated GIFs, and videos using Apple's native Neural Engine `Vision` framework (`VNGenerateForegroundInstanceMaskRequest` with automatic saliency fallback), feathered two-pass Metal masking, and a native-resolution background video path. Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.7.0.dmg`. **46/46 tests passing.**
-- Measured dual-display (`3440×1440` + `1540×720`) `phys_footprint`: `10.2 MB` baseline, `140.1 MB` `Dreamy #pitstop.mov` (`48 MB` default, `384×118`), `145.7 MB` 4K60 `lost-signal-moewalls-com.mp4` (`48 MB` default, `320×98`), `146.7 MB` (`64 MB` max, `384×118`).
+- **v1.8.0 BiRefNet-Lite AI Foreground Extraction & Out-of-Process Worker Complete**: Replaced coarse Apple Vision cutouts and boxy dark cell underlays with open-source **BiRefNet-Lite (MIT)** CoreML foreground extraction running in a short-lived headless `--matte-worker` subprocess (reclaiming **100% / 0.0 MB** of CoreML/MPSGraph dirty pages on exit), LZFSE `.fcmatte` disk caching, adaptive video keyframe sampling with temporal EMA + shader slice interpolation, and per-pixel alpha-feathered Metal compositing (**52/52 tests passing**).
+- Measured post-processing `phys_footprint` (`BiRefNetVerify` release mode): dropped from `527.1 MB` (in-process CoreML/MPSGraph) to **`82.6–109.0 MB`** (strictly `< 200 MB`, `0%` post-processing AI overhead, `2.05–2.19s/frame` on `.cpuAndGPU` after warm-up).
+- Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.8.0.dmg`.
 - Next candidates (Post-v1 roadmap): Developer ID notarization & Homebrew Cask, drag-and-drop playlists, and background color controls.
 
 ---
@@ -45,6 +46,14 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-23 — v1.8.0 BiRefNet-Lite AI Foreground Extraction & Out-of-Process Matte Worker
+- **Completed** (`feature/birefnet-foreground-matting`):
+  - **Core (`ASCIIConfig`, `AppVersion`)**: Added `SubjectSegmentationBackend` (`birefNetLite`, `appleVision`, default `.birefNetLite`) and `subjectBackdrop` (`0.0...1.0`, default `0.84`) with backward-compatible `Codable` decoding, keeping `ASCIIUniforms` strictly `112 bytes`. Bumped `AppVersion.marketing` to `1.8.0`.
+  - **On-Demand CoreML Model & Cache (`BiRefNetModelManager`, `BiRefNetMattingEngine`, `MatteDiskCache`, `scripts/export-birefnet-coreml.py`)**: Streams and SHA-256-verifies the pinned MIT `metaclass/birefnet-lite-coreml` (`ZhengPeng7/BiRefNet_lite`) FP16-compute/FP32-I/O CoreML artifact (`91.7 MB` compiled on disk, keeping git & `.dmg` lightweight), runs with `[.cpuAndGPU, .cpuOnly]` (avoiding ANE stalls on `grid_sample`/Swin ops), adds temporal EMA smoothing with scene-cut resets, and caches `.lzfse`-compressed `.fcmatte` alpha mattes on disk (200 MB LRU cap).
+  - **Zero-Residue Out-of-Process Worker (`BiRefNetWorkerCLI`, `BiRefNetSubprocessRunner`, `FloatingCharAppMain`)**: Apple's in-process CoreML/MPSGraph runtime retained `~420 MB` of dirty pages after `MLModel` deallocation (`527.1 MB` `phys_footprint`). Moving inference into a headless child invocation (`FloatingCharApp --matte-worker`, checked before `NSApplication` init) allows the kernel to reclaim **100%** of CoreML memory on exit (`109.0 MB` post-unload steady-state across 4 real fixture extractions).
+  - **Per-Pixel Metal Compositing (`ASCIIShader.metal`, `ASCIIRenderer`, `VideoFrameProvider`)**: Expanded `SourceMaskParams` to `32 bytes` (`maskSlice0`, `maskSlice1`, `maskBlend`, `subjectBackdrop`), bound `maskArray` at fragment `texture(5)`, switched to per-pixel alpha feathering (eliminating dark rectangular cell boxes on diagonal wings/swords), added natural `.fullColor` interior contrast (`rawBg * (1.0 - 0.68 * backdrop)`), and capped 4K `VideoFrameProvider` output to `1920×1080` while reclaiming duplicate `48 MB` video RAM banks during masked mode.
+  - **UI & Tests (`StyleControlsView`, `SettingsAndDiagnosticsView`, `WallpaperCoordinator`)**: Added **Subject Backdrop** slider, live `AI Model XX%` / `Extracting XX%` status pills, and **Foreground AI Extraction** Settings card (Engine picker, Download/Remove model, Clear Matte Cache). Visually verified crisp cutouts on `ArchangelWarrior.jpeg`, `AngelWings.jpg`, `AstronautJellyfish.jpg`, and `Dreamy #pitstop.mov`. **52/52 tests passing.**
 
 ### 2026-12-22 — v1.7.0 Subject-Only & Background-Only ASCII Masking (Apple Vision)
 - **Completed** (`feature/subject-only-ascii-mode`):

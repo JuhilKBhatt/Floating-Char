@@ -109,6 +109,74 @@ struct SettingsAndDiagnosticsView: View {
             }
 
             InsetGroupCard {
+                SectionHeaderLabel(title: "Foreground AI Extraction", systemImage: "sparkles.rectangle.stack")
+
+                Picker("Engine", selection: $coordinator.config.segmentationBackend) {
+                    ForEach(SubjectSegmentationBackend.allCases, id: \.self) { backend in
+                        Text(backend.displayName).tag(backend)
+                    }
+                }
+                .controlSize(.small)
+
+                if coordinator.isDownloadingAIModel {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Downloading BiRefNet-Lite (MIT)…")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(String(format: "%.0f%%", coordinator.aiModelDownloadProgress * 100))
+                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.blue)
+                        }
+                        ProgressView(value: coordinator.aiModelDownloadProgress)
+                            .controlSize(.small)
+                    }
+                } else {
+                    HStack {
+                        Text(
+                            coordinator.isAIModelInstalled
+                                ? String(format: "Ready · %.0f MB disk · 0 MB idle RAM", coordinator.aiModelSizeMB)
+                                : "Not downloaded (~78 MB, MIT)"
+                        )
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        Spacer()
+                        if coordinator.isAIModelInstalled {
+                            Button("Remove") {
+                                coordinator.removeInstalledAIModel()
+                            }
+                            .controlSize(.mini)
+                        } else {
+                            Button("Download") {
+                                coordinator.downloadAIModelNow()
+                            }
+                            .controlSize(.mini)
+                        }
+                    }
+                }
+
+                Divider()
+
+                HStack {
+                    Text(String(format: "Saved Mattes · %.1f MB", coordinator.matteCacheSizeMB))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Clear Cache") {
+                        coordinator.clearMatteCache()
+                    }
+                    .controlSize(.mini)
+                    .disabled(coordinator.matteCacheSizeMB < 0.05)
+                }
+
+                Text("BiRefNet-Lite runs only once when selecting a wallpaper, caches the compressed alpha matte on disk, and unloads completely afterward for 0% runtime AI overhead.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            InsetGroupCard {
                 SectionHeaderLabel(title: "System & Lock Screen", systemImage: "lock.display")
 
                 HStack {
@@ -184,6 +252,8 @@ struct SettingsAndDiagnosticsView: View {
         }
         .onAppear {
             coordinator.performanceMonitor.startMonitoring()
+            coordinator.refreshAIModelStatus()
+            coordinator.refreshMatteCacheStatus()
         }
         .onDisappear {
             coordinator.performanceMonitor.stopMonitoring()

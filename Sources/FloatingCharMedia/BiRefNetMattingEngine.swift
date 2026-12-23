@@ -139,34 +139,15 @@ public final class BiRefNetMattingEngine {
         targetWidth: Int,
         targetHeight: Int
     ) throws -> [UInt8] {
-        let dim = Self.inputDimension
-        let bytesPerRow = dim * 4
+        // Route through CGImage + CGContext so video frames share the exact same top-left
+        // orientation and sRGB scaling as photos/GIFs (CIContext.render writes bottom-up rows).
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        let srcExtent = ciImage.extent
-        guard srcExtent.width > 0, srcExtent.height > 0 else {
+        let extent = ciImage.extent
+        guard extent.width > 0, extent.height > 0,
+              let cgImage = ciContext.createCGImage(ciImage, from: extent) else {
             throw MediaError.zeroDimensions
         }
-
-        let sx = CGFloat(dim) / srcExtent.width
-        let sy = CGFloat(dim) / srcExtent.height
-        let scaled = ciImage
-            .transformed(by: CGAffineTransform(translationX: -srcExtent.minX, y: -srcExtent.minY))
-            .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
-
-        rgbaBytes.withUnsafeMutableBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            ciContext.render(
-                scaled,
-                toBitmap: base,
-                rowBytes: bytesPerRow,
-                bounds: CGRect(x: 0, y: 0, width: dim, height: dim),
-                format: .RGBA8,
-                colorSpace: srgbColorSpace
-            )
-        }
-
-        fillInputTensorFromRGBABuffer()
-        return try runPrediction(targetWidth: max(1, targetWidth), targetHeight: max(1, targetHeight))
+        return try predictMaskBytes(cgImage: cgImage, targetWidth: targetWidth, targetHeight: targetHeight)
     }
 
     private func fillInputTensorFromRGBABuffer() {

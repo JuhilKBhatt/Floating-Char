@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreGraphics
+import CoreImage
 import CoreVideo
 import FloatingCharCore
 import FloatingCharRenderer
@@ -398,6 +399,63 @@ struct FloatingCharMediaTests {
         #expect(bank.textureArray.storageMode == .private)
         #expect(bank.sampleFPS == 3.5)
         #expect(bank.memoryBytes == 16 * 16 * 3)
+    }
+
+    @Test("CIContext.createCGImage + CGContext.draw keeps CVPixelBuffer top-left orientation identical to CGImage")
+    func pixelBufferTopLeftOrientationMatchesCGImage() throws {
+        // Create 4x4 BGRA CVPixelBuffer with RED top half (rows 0..1) and BLUE bottom half (rows 2..3).
+        var pbOut: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            4,
+            4,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferCGImageCompatibilityKey: true, kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
+            &pbOut
+        )
+        #expect(status == kCVReturnSuccess)
+        let pb = try #require(pbOut)
+        CVPixelBufferLockBaseAddress(pb, [])
+        let base = try #require(CVPixelBufferGetBaseAddress(pb)).assumingMemoryBound(to: UInt8.self)
+        let bpr = CVPixelBufferGetBytesPerRow(pb)
+        for y in 0..<4 {
+            let isTop = y < 2
+            for x in 0..<4 {
+                let o = y * bpr + x * 4
+                base[o] = isTop ? 0 : 255     // B
+                base[o + 1] = 0               // G
+                base[o + 2] = isTop ? 255 : 0 // R
+                base[o + 3] = 255             // A
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+
+        // Match BiRefNetMattingEngine.predictMaskBytes(pixelBuffer:) path.
+        let srgb = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let ciContext = CIContext(options: [.workingColorSpace: srgb, .outputColorSpace: srgb])
+        let ciImage = CIImage(cvPixelBuffer: pb)
+        let cgFromPB = try #require(ciContext.createCGImage(ciImage, from: ciImage.extent))
+
+        var outBytes = [UInt8](repeating: 0, count: 4 * 4 * 4)
+        let drawn = outBytes.withUnsafeMutableBytes { raw -> Bool in
+            guard let ptr = raw.baseAddress,
+                  let ctx = CGContext(
+                    data: ptr,
+                    width: 4,
+                    height: 4,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 16,
+                    space: srgb,
+                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                  ) else { return false }
+            ctx.draw(cgFromPB, in: CGRect(x: 0, y: 0, width: 4, height: 4))
+            return true
+        }
+        #expect(drawn)
+        // Row 0 (top) MUST be red, row 3 (bottom) MUST be blue.
+        #expect(outBytes[0] > 200 && outBytes[2] < 30)
+        let bottomOffset = (3 * 4) * 4
+        #expect(outBytes[bottomOffset] < 30 && outBytes[bottomOffset + 2] > 200)
     }
 
     @Test("VideoFrameProvider loops seamlessly via zero-tolerance replay and supports manual replayFromStart")

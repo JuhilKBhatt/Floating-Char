@@ -27,9 +27,7 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.8.0 BiRefNet-Lite AI Foreground Extraction & Out-of-Process Worker Complete**: Replaced coarse Apple Vision cutouts and boxy dark cell underlays with open-source **BiRefNet-Lite (MIT)** CoreML foreground extraction running in a short-lived headless `--matte-worker` subprocess (reclaiming **100% / 0.0 MB** of CoreML/MPSGraph dirty pages on exit), LZFSE `.fcmatte` disk caching, adaptive video keyframe sampling with temporal EMA + shader slice interpolation, and per-pixel alpha-feathered Metal compositing (**52/52 tests passing**).
-- Measured post-processing `phys_footprint` (`BiRefNetVerify` release mode): dropped from `527.1 MB` (in-process CoreML/MPSGraph) to **`82.6–109.0 MB`** (strictly `< 200 MB`, `0%` post-processing AI overhead, `2.05–2.19s/frame` on `.cpuAndGPU` after warm-up).
-- Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.8.0.dmg`.
+- **v1.8.1 Fixed `@MainActor` Entrypoint Deadlock & Added Live Debug Logging**: Fixed a critical regression introduced in v1.8.0 where `async main()` calling `await MainActor.run { FloatingCharGUIApp.main() }` permanently blocked Swift Concurrency's `@MainActor` executor behind `NSApplicationMain`, preventing wallpaper picker callbacks and startup restore from running. Switched to synchronous `@MainActor static func main()`, added structured `FCLog` live terminal logging (`stderr` + `os.Logger`), hardened `AppSettingsStore` bookmark fallbacks, and rebuilt `dist/Floating-Char-1.8.1.dmg`. **52/52 tests passing.**
 - Next candidates (Post-v1 roadmap): Developer ID notarization & Homebrew Cask, drag-and-drop playlists, and background color controls.
 
 ---
@@ -46,6 +44,14 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-23 — v1.8.1 Fixed `@MainActor` Entrypoint Deadlock & Live Terminal Logging (`FCLog`)
+- **Root Cause**: In v1.8.0, `FloatingCharEntrypoint.main()` was `async` and executed `await MainActor.run { FloatingCharGUIApp.main() }`, spinning `NSApplicationMain` inside an active `@MainActor` job that never returned. Every subsequent `Task { @MainActor in ... }` — including `NSOpenPanel` selection callbacks and startup wallpaper restore — was permanently stalled.
+- **Completed** (`fix/mainactor-entrypoint-and-debug-logs`):
+  - **Synchronous `@MainActor` Entrypoint (`FloatingCharAppMain.swift`)**: Switched `FloatingCharEntrypoint.main()` to synchronous `@MainActor static func main()`, using `Task.detached` + `dispatchMain()` only for `--matte-worker`. Added a startup `MainActor` executor responsiveness probe.
+  - **Structured Live Logging (`FCLog.swift`, `WallpaperCoordinator`, `DesktopWindowController`, `BiRefNetSubprocessRunner`, `SubjectMaskGenerator`)**: Streams timestamped `[Floating-Char][LEVEL][Category]` logs immediately to `stderr` (and `os.Logger`), auto-suppressed during tests (`FLOATING_CHAR_DEBUG=0` silences terminal output). Logs startup, display reconciliation, `NSOpenPanel` open/selection/cancel, media load/decode, RAM pre-encode, cache hits/misses, worker spawn/exit, renderer errors, and governor transitions.
+  - **Bookmark Fallback Hardening (`AppSettingsStore`)**: Retains plain file path fallbacks alongside security-scoped bookmarks and retries `resolvingBookmarkData` with `options: []` for smooth switching between `Floating-Char.app` and `swift run FloatingCharApp`.
+  - **Verification**: Smoke-tested `.build/debug/FloatingCharApp` (printed `"MainActor async task executor is live and responsive"` and restored `Dreamy #pitstop.mov` in `0.5s`) and `--matte-worker` (exit code `2`), **52/52 tests passing**, rebuilt `dist/Floating-Char-1.8.1.dmg`.
 
 ### 2026-12-23 — v1.8.0 BiRefNet-Lite AI Foreground Extraction & Out-of-Process Matte Worker
 - **Completed** (`feature/birefnet-foreground-matting`):

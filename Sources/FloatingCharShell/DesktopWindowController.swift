@@ -340,6 +340,12 @@ public final class DesktopWindowController: NSObject {
         }
 
         let activeIDs = connectedDisplayIDs
+        if !diff.toAdd.isEmpty || !diff.toUpdate.isEmpty || !diff.toRemove.isEmpty {
+            let summary = entries.values.map {
+                "\($0.descriptor.name)(id=\($0.descriptor.displayID), \(Int($0.metalView.metalLayer.drawableSize.width))x\(Int($0.metalView.metalLayer.drawableSize.height)))"
+            }.joined(separator: ", ")
+            FCLog.info("Display", "Reconciled screens (+\(diff.toAdd.count) ~\(diff.toUpdate.count) -\(diff.toRemove.count)): [\(summary)]")
+        }
         onScreensChanged?(activeIDs)
         onDisplaysChanged?(discovered, activeIDs)
     }
@@ -375,7 +381,12 @@ public final class DesktopWindowController: NSObject {
                 resolved[displayID] = payload
             }
         }
-        guard !resolved.isEmpty else { return }
+        if resolved.isEmpty {
+            if entries.isEmpty {
+                FCLog.warn("Renderer", "draw() called with zero active display windows")
+            }
+            return
+        }
 
         if !waitUntilCompleted && !telemetry.canSubmit(maxInFlight: Self.maxInFlightFrames) {
             for (id, payload) in resolved {
@@ -444,6 +455,7 @@ public final class DesktopWindowController: NSObject {
                 )
             } catch {
                 box.recordSubmitFailure()
+                FCLog.error("Renderer", "render() failed on display \(displayID): \(error.localizedDescription)")
             }
             passDescriptor.colorAttachments[0].texture = nil
         }

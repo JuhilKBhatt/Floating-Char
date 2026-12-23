@@ -385,12 +385,17 @@ public enum BiRefNetSubprocessRunner {
         proc.standardOutput = outPipe
         proc.standardError = errPipe
 
+        let start = CFAbsoluteTimeGetCurrent()
+        FCLog.info("Worker", "Spawning photo worker: \(workerURL.path) dim=\(dimension) input=\(inputURL.lastPathComponent)")
         try proc.run()
         proc.waitUntilExit()
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
         guard proc.terminationStatus == 0 else {
             let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            FCLog.error("Worker", "Photo worker exited \(proc.terminationStatus) in \(String(format: "%.2fs", elapsed)): \(errText.trimmingCharacters(in: .whitespacesAndNewlines))")
             throw MediaError.corruptMedia("Matte worker failed (\(proc.terminationStatus)): \(errText.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
+        FCLog.info("Worker", "Photo worker completed in \(String(format: "%.2fs", elapsed))")
         let data = try Data(contentsOf: tempOut)
         let expected = dimension * dimension
         guard data.count == expected else {
@@ -425,6 +430,7 @@ public enum BiRefNetSubprocessRunner {
             isCancelled: nil
         )
         guard status == 0 else {
+            FCLog.error("Worker", "Single-frame worker exited \(status) for \(inputURL.lastPathComponent)")
             throw MediaError.corruptMedia("Matte worker exited with status \(status).")
         }
         let data = try Data(contentsOf: tempOut)
@@ -461,18 +467,24 @@ public enum BiRefNetSubprocessRunner {
             args.append(contentsOf: ["--sample-fps", String(format: "%.3f", sampleFPS)])
         }
 
+        let start = CFAbsoluteTimeGetCurrent()
+        FCLog.info("Worker", "Spawning \(kind.rawValue) sequence worker: \(workerURL.path) dim=\(dimension) input=\(inputURL.lastPathComponent)")
         let status = try await executeProcess(
             executableURL: workerURL,
             arguments: args,
             onProgress: onProgress,
             isCancelled: isCancelled
         )
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
         if isCancelled?() == true {
+            FCLog.info("Worker", "Sequence worker cancelled after \(String(format: "%.2fs", elapsed))")
             return nil
         }
         guard status == 0 else {
+            FCLog.error("Worker", "Sequence worker exited \(status) after \(String(format: "%.2fs", elapsed))")
             throw MediaError.corruptMedia("Matte sequence worker exited with status \(status).")
         }
+        FCLog.info("Worker", "Sequence worker completed in \(String(format: "%.2fs", elapsed))")
 
         let data = try Data(contentsOf: tempOut)
         guard data.count >= 12 else {

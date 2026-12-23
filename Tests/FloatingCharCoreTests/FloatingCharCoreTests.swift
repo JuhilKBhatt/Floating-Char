@@ -279,7 +279,7 @@ struct FloatingCharCoreTests {
     func highRefreshBrightnessAndSpanLayout() throws {
         #expect(ASCIIVisualConfig.fpsRange == 1...120)
         #expect(ASCIIVisualConfig.brightnessRange == -1.0...1.5)
-        #expect(AppVersion.marketing == "1.7.0")
+        #expect(AppVersion.marketing == "1.8.0")
         #expect(ASCIIVisualConfig.defaultMaxFPS == 30)
         #expect(ASCIIVisualConfig().maskMode == .full)
         #expect(ASCIIMaskMode.full.shaderCode == 0)
@@ -371,5 +371,31 @@ struct FloatingCharCoreTests {
         // Config clamps legacy oversized budgets (e.g. 384 MB) down to 64 MB max.
         let clamped = ASCIIVisualConfig(ramCacheBudgetMB: 384)
         #expect(clamped.ramCacheBudgetMB == RAMFrameBankPlanner.budgetRangeMB.upperBound)
+    }
+
+    @Test("SubjectSegmentationBackend and subjectBackdrop clamp and decode backward-compatibly")
+    func segmentationConfigRoundTripAndBackwardCompat() throws {
+        let clampedHigh = ASCIIVisualConfig(subjectBackdrop: 1.8)
+        let clampedLow = ASCIIVisualConfig(subjectBackdrop: -0.4)
+        #expect(clampedHigh.subjectBackdrop == 1.0)
+        #expect(clampedLow.subjectBackdrop == 0.0)
+
+        let original = ASCIIVisualConfig(
+            maskMode: .subjectOnly,
+            segmentationBackend: .appleVision,
+            subjectBackdrop: 0.42
+        )
+        let encoded = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(ASCIIVisualConfig.self, from: encoded)
+        #expect(decoded.maskMode == .subjectOnly)
+        #expect(decoded.segmentationBackend == .appleVision)
+        #expect(decoded.subjectBackdrop == 0.42)
+
+        // Legacy JSON missing v1.8 keys decodes cleanly with defaults.
+        let legacyJSON = Data(#"{"maskMode":"subjectOnly","cellWidth":8.0}"#.utf8)
+        let legacy = try JSONDecoder().decode(ASCIIVisualConfig.self, from: legacyJSON)
+        #expect(legacy.maskMode == .subjectOnly)
+        #expect(legacy.segmentationBackend == .birefNetLite)
+        #expect(legacy.subjectBackdrop == 0.84)
     }
 }

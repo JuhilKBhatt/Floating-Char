@@ -96,36 +96,45 @@ private final class MediaSession {
         }
         // In Subject Only / Background mode, prefer native-resolution VideoFrameProvider so the non-ASCII region stays sharp.
         if useMask, kind == .video, let videoProvider, let tex = videoProvider.currentTexture {
-            let maskSlice = maskBank?.sliceIndex(forTime: videoProvider.currentTimeSeconds) ?? 0
+            let interp: (slice0: Int, slice1: Int, blend: Float) = maskBank?.interpolatedSlices(forTime: videoProvider.currentTimeSeconds) ?? (0, 0, 0)
             return DisplayDrawPayload(
                 sourceTexture: tex,
                 maskTexture: resolvedMaskTex,
-                maskSliceIndex: maskSlice,
+                maskSliceIndex: interp.slice0,
+                maskSliceIndex1: interp.slice1,
+                maskBlend: interp.blend,
                 viewportRegion: viewportRegion,
                 framingViewportSize: framingViewportSize
             )
         }
         if let ramBank {
-            let maskSlice = maskBank?.sliceIndex(forFrame: ramFrameIndex) ?? 0
+            let interp: (slice0: Int, slice1: Int, blend: Float) = maskBank?.interpolatedSlices(forFrame: ramFrameIndex) ?? (0, 0, 0)
             return DisplayDrawPayload(
                 sourceTexture: ramBank.primaryTexture,
                 chromaTexture: ramBank.chromaTexture,
                 sliceIndex: ramBank.sliceIndex(at: ramFrameIndex),
                 sourceDisplaySize: ramBank.displayAspectSize,
                 maskTexture: resolvedMaskTex,
-                maskSliceIndex: maskSlice,
+                maskSliceIndex: interp.slice0,
+                maskSliceIndex1: interp.slice1,
+                maskBlend: interp.blend,
                 viewportRegion: viewportRegion,
                 framingViewportSize: framingViewportSize
             )
         }
         if let tex = currentGIFTexture ?? videoProvider?.currentTexture {
-            let maskSlice = (kind == .video && videoProvider != nil)
-                ? (maskBank?.sliceIndex(forTime: videoProvider!.currentTimeSeconds) ?? 0)
-                : (maskBank?.sliceIndex(forFrame: ramFrameIndex) ?? 0)
+            let interp: (slice0: Int, slice1: Int, blend: Float)
+            if kind == .video, let videoProvider {
+                interp = maskBank?.interpolatedSlices(forTime: videoProvider.currentTimeSeconds) ?? (0, 0, 0)
+            } else {
+                interp = maskBank?.interpolatedSlices(forFrame: ramFrameIndex) ?? (0, 0, 0)
+            }
             return DisplayDrawPayload(
                 sourceTexture: tex,
                 maskTexture: resolvedMaskTex,
-                maskSliceIndex: maskSlice,
+                maskSliceIndex: interp.slice0,
+                maskSliceIndex1: interp.slice1,
+                maskBlend: interp.blend,
                 viewportRegion: viewportRegion,
                 framingViewportSize: framingViewportSize
             )
@@ -257,6 +266,14 @@ public final class WallpaperCoordinator: ObservableObject {
 
             if oldValue.maskMode != config.maskMode {
                 handleMaskModeChanged(from: oldValue.maskMode, to: config.maskMode)
+            } else if oldValue.segmentationBackend != config.segmentationBackend, config.maskMode != .full {
+                for session in activeMediaSessions() {
+                    session.cancelMaskEncode()
+                    session.singleMaskTexture = nil
+                    session.maskBank = nil
+                }
+                refreshMaskStatus()
+                ensureSubjectMasksIfNeeded()
             }
 
             redrawCurrentFrameNow(allDisplays: true)
@@ -306,6 +323,12 @@ public final class WallpaperCoordinator: ObservableObject {
     @Published public private(set) var ramBankMemoryMB: Double = 0
     @Published public private(set) var isAnalyzingSubject: Bool = false
     @Published public private(set) var subjectAnalysisProgress: Double = 0
+    @Published public private(set) var isDownloadingAIModel: Bool = false
+    @Published public private(set) var aiModelDownloadProgress: Double = 0
+    @Published public private(set) var isAIModelInstalled: Bool = false
+    @Published public private(set) var aiModelSizeMB: Double = 0
+    @Published public private(set) var matteCacheSizeMB: Double = 0
+    @Published public private(set) var subjectStatusLabel: String = ""
     @Published public private(set) var launchAtLoginEnabled: Bool = false
     @Published public private(set) var lockScreenSyncStatus: String = "Idle"
     @Published public private(set) var isSyncingLockScreen: Bool = false
@@ -316,9 +339,13 @@ public final class WallpaperCoordinator: ObservableObject {
     /// Exposed for deterministic verification that static photos stop all timers and draw once.
     public private(set) var drawCount: Int = 0
     public var hasActivePlaybackTimer: Bool { displayLink != nil || playbackTimer != nil }
+    internal var primaryHasRAMBankForTesting: Bool { primarySession.ramBank != nil }
 
     private let settingsStore: AppSettingsStore
     private let attachDesktopWindows: Bool
+    private let allowModelAutoDownload: Bool
+    private let modelManager: BiRefNetModelManager
+    private let matteDiskCache: MatteDiskCache
     private let renderer: ASCIIRenderer?
     private let windowController: DesktopWindowController?
     private let systemMonitor: SystemMonitor
@@ -344,11 +371,17 @@ public final class WallpaperCoordinator: ObservableObject {
     public init(
         settingsStore: AppSettingsStore = AppSettingsStore(),
         attachDesktopWindows: Bool = true,
+        allowModelAutoDownload: Bool? = nil,
+        modelManager: BiRefNetModelManager = .shared,
+        matteDiskCache: MatteDiskCache = .shared,
         launchAtLogin: LaunchAtLoginManager = LaunchAtLoginManager(),
         lockScreenSync: LockScreenWallpaperSync? = nil
     ) {
         self.settingsStore = settingsStore
         self.attachDesktopWindows = attachDesktopWindows
+        self.allowModelAutoDownload = allowModelAutoDownload ?? attachDesktopWindows
+        self.modelManager = modelManager
+        self.matteDiskCache = matteDiskCache
         self.launchAtLogin = launchAtLogin
         self.lockScreenSync = lockScreenSync ?? LockScreenWallpaperSync(settingsStore: settingsStore)
         let loadedConfig = settingsStore.loadConfig()
@@ -429,6 +462,8 @@ public final class WallpaperCoordinator: ObservableObject {
             }
         }
         systemMonitor.start(trackedDisplayIDs: windowController?.connectedDisplayIDs ?? [])
+        refreshAIModelStatus()
+        refreshMatteCacheStatus()
 
         if let saved = settingsStore.loadMediaURL() {
             if saved.isSecurityScoped, saved.url.startAccessingSecurityScopedResource() {
@@ -921,7 +956,7 @@ public final class WallpaperCoordinator: ObservableObject {
             }
 
             let budgetMB = config.ramCacheBudgetMB
-            if budgetMB > 0 {
+            if budgetMB > 0 && config.maskMode == .full {
                 startRAMPreEncodeVideo(
                     session: session,
                     url: url,
@@ -1120,11 +1155,86 @@ public final class WallpaperCoordinator: ObservableObject {
         }
     }
 
+    public func refreshAIModelStatus() {
+        let manager = modelManager
+        Task { @MainActor [weak self] in
+            let installed = await manager.isInstalled()
+            let bytes = installed ? await manager.installedSizeBytes() : 0
+            guard let self else { return }
+            self.isAIModelInstalled = installed
+            self.aiModelSizeMB = Double(bytes) / (1024.0 * 1024.0)
+        }
+    }
+
+    public func refreshMatteCacheStatus() {
+        let bytes = matteDiskCache.totalSizeBytes()
+        matteCacheSizeMB = Double(bytes) / (1024.0 * 1024.0)
+    }
+
+    public func downloadAIModelNow() {
+        guard !isDownloadingAIModel else { return }
+        isDownloadingAIModel = true
+        aiModelDownloadProgress = 0
+        subjectStatusLabel = "Downloading AI Model…"
+        let manager = modelManager
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await manager.ensureInstalled(onProgress: { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        self?.aiModelDownloadProgress = progress
+                    }
+                })
+                self.isDownloadingAIModel = false
+                self.aiModelDownloadProgress = 1.0
+                self.subjectStatusLabel = ""
+                self.refreshAIModelStatus()
+                if self.config.maskMode != .full && self.config.segmentationBackend == .birefNetLite {
+                    for session in self.activeMediaSessions() {
+                        session.cancelMaskEncode()
+                        session.singleMaskTexture = nil
+                        session.maskBank = nil
+                    }
+                    self.ensureSubjectMasksIfNeeded()
+                }
+            } catch {
+                self.isDownloadingAIModel = false
+                self.aiModelDownloadProgress = 0
+                self.subjectStatusLabel = "Download failed"
+                self.lastErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func removeInstalledAIModel() {
+        guard !isDownloadingAIModel else { return }
+        let manager = modelManager
+        Task { @MainActor [weak self] in
+            do {
+                try await manager.deleteInstalledModel()
+                self?.refreshAIModelStatus()
+            } catch {
+                self?.lastErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func clearMatteCache() {
+        matteDiskCache.clearAll()
+        refreshMatteCacheStatus()
+    }
+
     private func handleMaskModeChanged(from oldMode: ASCIIMaskMode, to newMode: ASCIIMaskMode) {
         guard let device = renderer?.device else { return }
         if newMode != .full {
+            // Reclaim duplicate 48 MB video RAM banks while live 1080p VideoFrameProvider drives masked video.
+            for session in activeMediaSessions() where session.kind == .video {
+                session.cancelBackgroundEncode()
+                session.ramBank = nil
+            }
+            refreshRAMStatus()
+
             ensureSubjectMasksIfNeeded()
-            // Re-open high-res live video provider so non-ASCII background isn't limited to anisotropic NV12 RAM bank.
             let sessions = activeMediaSessions()
             for session in sessions where session.kind == .video && session.videoProvider == nil {
                 guard let url = session.url else { continue }
@@ -1145,10 +1255,29 @@ public final class WallpaperCoordinator: ObservableObject {
                 }
             }
         } else if oldMode != .full {
-            // Returning to Full Screen restores zero-decoder NV12 RAM replay when a RAM bank is ready.
+            // Release active mask textures (already persisted in MatteDiskCache) and restore zero-decoder RAM replay.
+            for session in activeMediaSessions() {
+                session.cancelMaskEncode()
+                session.maskBank = nil
+                session.singleMaskTexture = nil
+            }
+            refreshMaskStatus()
+
+            let budgetMB = config.ramCacheBudgetMB
             for session in activeMediaSessions() where session.kind == .video {
                 if session.ramBank != nil {
                     session.stopLiveDecoders()
+                } else if budgetMB > 0, let url = session.url, !session.isEncodingToRAM {
+                    let duration = session.videoProvider?.durationSeconds ?? 0
+                    startRAMPreEncodeVideo(
+                        session: session,
+                        url: url,
+                        device: device,
+                        maxPlaybackFPS: config.maxFPS,
+                        budgetMB: budgetMB,
+                        durationSeconds: duration,
+                        isStillValid: { [weak session] in session?.url == url }
+                    )
                 }
             }
             refreshRAMStatus()
@@ -1188,36 +1317,85 @@ public final class WallpaperCoordinator: ObservableObject {
         subjectAnalysisProgress = encoding.first?.maskEncodeProgress ?? 0
     }
 
+    private func resolveMaskBackendAndModelURL() async -> (backend: SubjectSegmentationBackend, modelURL: URL?) {
+        let requested = config.segmentationBackend
+        guard requested == .birefNetLite else {
+            return (.appleVision, nil)
+        }
+        if let existing = await modelManager.compiledModelURL() {
+            return (.birefNetLite, existing)
+        }
+        guard allowModelAutoDownload else {
+            return (.appleVision, nil)
+        }
+
+        isDownloadingAIModel = true
+        aiModelDownloadProgress = 0
+        subjectStatusLabel = "Downloading AI Model…"
+        do {
+            let installed = try await modelManager.ensureInstalled(onProgress: { [weak self] progress in
+                Task { @MainActor [weak self] in
+                    self?.aiModelDownloadProgress = progress
+                }
+            })
+            isDownloadingAIModel = false
+            aiModelDownloadProgress = 1.0
+            subjectStatusLabel = ""
+            refreshAIModelStatus()
+            return (.birefNetLite, installed)
+        } catch {
+            isDownloadingAIModel = false
+            aiModelDownloadProgress = 0
+            subjectStatusLabel = "Using Vision fallback"
+            return (.appleVision, nil)
+        }
+    }
+
     private func startPhotoMaskTask(session: MediaSession, url: URL, device: MTLDevice) {
         let sendableDevice = SendableDevice(device: device)
         let cancelFlag = AtomicFlag()
+        let cache = matteDiskCache
         session.cancelMaskFlag = cancelFlag
         session.isEncodingMask = true
-        session.maskEncodeProgress = 0.25
+        session.maskEncodeProgress = 0.2
         refreshMaskStatus()
 
-        session.maskEncodeTask = Task.detached(priority: .userInitiated) { [weak self, weak session] in
-            let maskTex = try? SubjectMaskGenerator.generatePhotoMaskTexture(from: url, device: sendableDevice.device)
-            let wrapped = maskTex.map { SendableTexture(texture: $0) }
-            await MainActor.run { [weak self, weak session] in
-                guard let self, let session, !cancelFlag.get(), session.url == url else { return }
-                session.isEncodingMask = false
-                session.maskEncodeProgress = wrapped != nil ? 1.0 : 0
-                session.maskEncodeTask = nil
-                session.cancelMaskFlag = nil
-                if let wrapped {
-                    session.singleMaskTexture = wrapped.texture
-                    self.redrawCurrentFrameNow(allDisplays: true)
-                    self.scheduleLockScreenSync()
-                }
-                self.refreshMaskStatus()
+        session.maskEncodeTask = Task { @MainActor [weak self, weak session] in
+            guard let self, let session, !cancelFlag.get(), session.url == url else { return }
+            let resolved = await self.resolveMaskBackendAndModelURL()
+            guard !cancelFlag.get(), session.url == url else { return }
+            self.subjectStatusLabel = resolved.backend == .birefNetLite ? "BiRefNet AI" : "Vision"
+
+            let wrapped: SendableTexture? = await Task.detached(priority: .userInitiated) {
+                let maskTex = try? SubjectMaskGenerator.generatePhotoMaskTexture(
+                    from: url,
+                    device: sendableDevice.device,
+                    backend: resolved.backend,
+                    compiledModelURL: resolved.modelURL,
+                    diskCache: cache
+                )
+                return maskTex.map { SendableTexture(texture: $0) }
+            }.value
+
+            guard !cancelFlag.get(), session.url == url else { return }
+            session.isEncodingMask = false
+            session.maskEncodeProgress = wrapped != nil ? 1.0 : 0
+            session.maskEncodeTask = nil
+            session.cancelMaskFlag = nil
+            if let wrapped {
+                session.singleMaskTexture = wrapped.texture
+                self.redrawCurrentFrameNow(allDisplays: true)
+                self.scheduleLockScreenSync()
             }
+            self.refreshMaskStatus()
+            self.refreshMatteCacheStatus()
         }
     }
 
     private func startGIFMaskTask(session: MediaSession, url: URL, device: MTLDevice) {
         let sendableDevice = SendableDevice(device: device)
         let cancelFlag = AtomicFlag()
+        let cache = matteDiskCache
         session.cancelMaskFlag = cancelFlag
         session.isEncodingMask = true
         session.maskEncodeProgress = 0
@@ -1232,40 +1410,57 @@ public final class WallpaperCoordinator: ObservableObject {
             }
         }
 
-        session.maskEncodeTask = Task.detached(priority: .utility) { [weak self, weak session] in
-            if let firstTex = try? SubjectMaskGenerator.generatePhotoMaskTexture(from: url, device: sendableDevice.device, dimension: 256) {
-                let wrapped = SendableTexture(texture: firstTex)
-                await MainActor.run { [weak self, weak session] in
-                    guard let self, let session, !cancelFlag.get(), session.url == url else { return }
-                    session.singleMaskTexture = wrapped.texture
-                    self.redrawCurrentFrameNow(allDisplays: true)
+        session.maskEncodeTask = Task { @MainActor [weak self, weak session] in
+            guard let self, let session, !cancelFlag.get(), session.url == url else { return }
+            let resolved = await self.resolveMaskBackendAndModelURL()
+            guard !cancelFlag.get(), session.url == url else { return }
+            self.subjectStatusLabel = resolved.backend == .birefNetLite ? "BiRefNet AI" : "Vision"
+
+            let bank = await Task.detached(priority: .utility) { [weak self, weak session] in
+                if let firstTex = try? SubjectMaskGenerator.generatePhotoMaskTexture(
+                    from: url,
+                    device: sendableDevice.device,
+                    dimension: resolved.backend == .birefNetLite ? 512 : 256,
+                    backend: resolved.backend,
+                    compiledModelURL: resolved.modelURL
+                ) {
+                    let wrapped = SendableTexture(texture: firstTex)
+                    await MainActor.run { [weak self, weak session] in
+                        guard let self, let session, !cancelFlag.get(), session.url == url else { return }
+                        session.singleMaskTexture = wrapped.texture
+                        self.redrawCurrentFrameNow(allDisplays: true)
+                    }
                 }
+                return try? await SubjectMaskGenerator.encodeGIFMaskBank(
+                    url: url,
+                    device: sendableDevice.device,
+                    backend: resolved.backend,
+                    compiledModelURL: resolved.modelURL,
+                    diskCache: cache,
+                    onProgress: progressHandler,
+                    isCancelled: { cancelFlag.get() }
+                )
+            }.value
+
+            guard !cancelFlag.get(), session.url == url else { return }
+            session.isEncodingMask = false
+            session.maskEncodeProgress = bank != nil ? 1.0 : 0
+            session.maskEncodeTask = nil
+            session.cancelMaskFlag = nil
+            if let bank {
+                session.maskBank = bank
+                self.redrawCurrentFrameNow(allDisplays: true)
+                self.scheduleLockScreenSync()
             }
-            let bank = try? await SubjectMaskGenerator.encodeGIFMaskBank(
-                url: url,
-                device: sendableDevice.device,
-                onProgress: progressHandler,
-                isCancelled: { cancelFlag.get() }
-            )
-            await MainActor.run { [weak self, weak session] in
-                guard let self, let session, !cancelFlag.get(), session.url == url else { return }
-                session.isEncodingMask = false
-                session.maskEncodeProgress = bank != nil ? 1.0 : 0
-                session.maskEncodeTask = nil
-                session.cancelMaskFlag = nil
-                if let bank {
-                    session.maskBank = bank
-                    self.redrawCurrentFrameNow(allDisplays: true)
-                    self.scheduleLockScreenSync()
-                }
-                self.refreshMaskStatus()
-            }
+            self.refreshMaskStatus()
+            self.refreshMatteCacheStatus()
         }
     }
 
     private func startVideoMaskTask(session: MediaSession, url: URL, device: MTLDevice) {
         let sendableDevice = SendableDevice(device: device)
         let cancelFlag = AtomicFlag()
+        let cache = matteDiskCache
         session.cancelMaskFlag = cancelFlag
         session.isEncodingMask = true
         session.maskEncodeProgress = 0
@@ -1280,34 +1475,49 @@ public final class WallpaperCoordinator: ObservableObject {
             }
         }
 
-        session.maskEncodeTask = Task.detached(priority: .utility) { [weak self, weak session] in
-            if let initialTex = try? await SubjectMaskGenerator.generateInitialVideoMaskTexture(from: url, device: sendableDevice.device) {
-                let wrapped = SendableTexture(texture: initialTex)
-                await MainActor.run { [weak self, weak session] in
-                    guard let self, let session, !cancelFlag.get(), session.url == url else { return }
-                    session.singleMaskTexture = wrapped.texture
-                    self.redrawCurrentFrameNow(allDisplays: true)
+        session.maskEncodeTask = Task { @MainActor [weak self, weak session] in
+            guard let self, let session, !cancelFlag.get(), session.url == url else { return }
+            let resolved = await self.resolveMaskBackendAndModelURL()
+            guard !cancelFlag.get(), session.url == url else { return }
+            self.subjectStatusLabel = resolved.backend == .birefNetLite ? "BiRefNet AI" : "Vision"
+
+            let bank = await Task.detached(priority: .utility) { [weak self, weak session] in
+                if let initialTex = try? await SubjectMaskGenerator.generateInitialVideoMaskTexture(
+                    from: url,
+                    device: sendableDevice.device,
+                    backend: resolved.backend,
+                    compiledModelURL: resolved.modelURL
+                ) {
+                    let wrapped = SendableTexture(texture: initialTex)
+                    await MainActor.run { [weak self, weak session] in
+                        guard let self, let session, !cancelFlag.get(), session.url == url else { return }
+                        session.singleMaskTexture = wrapped.texture
+                        self.redrawCurrentFrameNow(allDisplays: true)
+                    }
                 }
+                return try? await SubjectMaskGenerator.encodeVideoMaskBank(
+                    url: url,
+                    device: sendableDevice.device,
+                    backend: resolved.backend,
+                    compiledModelURL: resolved.modelURL,
+                    diskCache: cache,
+                    onProgress: progressHandler,
+                    isCancelled: { cancelFlag.get() }
+                )
+            }.value
+
+            guard !cancelFlag.get(), session.url == url else { return }
+            session.isEncodingMask = false
+            session.maskEncodeProgress = bank != nil ? 1.0 : 0
+            session.maskEncodeTask = nil
+            session.cancelMaskFlag = nil
+            if let bank {
+                session.maskBank = bank
+                self.redrawCurrentFrameNow(allDisplays: true)
+                self.scheduleLockScreenSync()
             }
-            let bank = try? await SubjectMaskGenerator.encodeVideoMaskBank(
-                url: url,
-                device: sendableDevice.device,
-                onProgress: progressHandler,
-                isCancelled: { cancelFlag.get() }
-            )
-            await MainActor.run { [weak self, weak session] in
-                guard let self, let session, !cancelFlag.get(), session.url == url else { return }
-                session.isEncodingMask = false
-                session.maskEncodeProgress = bank != nil ? 1.0 : 0
-                session.maskEncodeTask = nil
-                session.cancelMaskFlag = nil
-                if let bank {
-                    session.maskBank = bank
-                    self.redrawCurrentFrameNow(allDisplays: true)
-                    self.scheduleLockScreenSync()
-                }
-                self.refreshMaskStatus()
-            }
+            self.refreshMaskStatus()
+            self.refreshMatteCacheStatus()
         }
     }
 

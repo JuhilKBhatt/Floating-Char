@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreVideo
+import FloatingCharCore
 import Foundation
 import Metal
 
@@ -30,7 +31,7 @@ public final class VideoFrameProvider {
         return (s.isFinite && s >= 0) ? s : 0
     }
 
-    private static nonisolated func loadVideoMetadata(from url: URL) async throws -> (fps: Float, duration: CMTime, isDeepColorSource: Bool) {
+    private static nonisolated func loadVideoMetadata(from url: URL) async throws -> (fps: Float, duration: CMTime, isDeepColorSource: Bool, naturalSize: CGSize, isRotated: Bool) {
         let asset = AVURLAsset(url: url)
         let tracks: [AVAssetTrack]
         do {
@@ -42,6 +43,9 @@ public final class VideoFrameProvider {
             throw MediaError.noVideoTrack
         }
         let fps = (try? await videoTrack.load(.nominalFrameRate)) ?? 30
+        let naturalSize = (try? await videoTrack.load(.naturalSize)) ?? .zero
+        let preferredTransform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
+        let isRotated = abs(preferredTransform.b) > 0.5 || abs(preferredTransform.c) > 0.5
         let trackRange = try? await videoTrack.load(.timeRange)
         let assetDuration = (try? await asset.load(.duration)) ?? .invalid
         let rawDuration = (trackRange?.duration.isNumeric == true && (trackRange?.duration.seconds ?? 0) > 0)
@@ -69,7 +73,7 @@ public final class VideoFrameProvider {
                 || subType == kCMVideoCodecType_AppleProRes4444
                 || subType == kCMVideoCodecType_AppleProRes4444XQ
         }
-        return (fps > 0 ? fps : 30, rawDuration, isDeep)
+        return (fps > 0 ? fps : 30, rawDuration, isDeep, naturalSize, isRotated)
     }
 
     private static nonisolated func loadInitialCGImage(from url: URL) async -> CGImage? {
@@ -80,7 +84,7 @@ public final class VideoFrameProvider {
         return try? await generator.image(at: .zero).image
     }
 
-    public init(url: URL, device: MTLDevice, preferDeepColor: Bool = true) async throws {
+    public init(url: URL, device: MTLDevice, preferDeepColor: Bool = true, maxOutputDimension: Int = 1920) async throws {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw MediaError.fileNotFound(url.lastPathComponent)
         }
@@ -98,10 +102,18 @@ public final class VideoFrameProvider {
         let cvFormat: OSType = useDeepOutput ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_32BGRA
         let metalFormat: MTLPixelFormat = useDeepOutput ? .rgba16Float : .bgra8Unorm
 
-        let outputAttributes: [String: Any] = [
+        var outputAttributes: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: cvFormat,
             kCVPixelBufferMetalCompatibilityKey as String: true
         ]
+        // Cap 4K+ video outputs to 1080p in hardware VideoToolbox to keep RAM strictly < 200 MB.
+        let natW = Int(abs(metadata.naturalSize.width).rounded())
+        let natH = Int(abs(metadata.naturalSize.height).rounded())
+        if !metadata.isRotated && max(natW, natH) > maxOutputDimension && natW > 0 && natH > 0 {
+            let scaled = RAMFrameBankPlanner.scaledEvenSize(width: natW, height: natH, maxDimension: maxOutputDimension)
+            outputAttributes[kCVPixelBufferWidthKey as String] = scaled.width
+            outputAttributes[kCVPixelBufferHeightKey as String] = scaled.height
+        }
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: outputAttributes)
         output.suppressesPlayerRendering = true
         item.add(output)

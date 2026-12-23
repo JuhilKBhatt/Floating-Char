@@ -15,6 +15,8 @@ public struct DisplayDrawPayload {
     public let sourceDisplaySize: CGSize?
     public let maskTexture: MTLTexture?
     public let maskSliceIndex: Int
+    public let maskSliceIndex1: Int
+    public let maskBlend: Float
     public let viewportRegion: ViewportRegion
     public let framingViewportSize: CGSize?
 
@@ -25,6 +27,8 @@ public struct DisplayDrawPayload {
         sourceDisplaySize: CGSize? = nil,
         maskTexture: MTLTexture? = nil,
         maskSliceIndex: Int = 0,
+        maskSliceIndex1: Int? = nil,
+        maskBlend: Float = 0,
         viewportRegion: ViewportRegion = .full,
         framingViewportSize: CGSize? = nil
     ) {
@@ -34,6 +38,8 @@ public struct DisplayDrawPayload {
         self.sourceDisplaySize = sourceDisplaySize
         self.maskTexture = maskTexture
         self.maskSliceIndex = maskSliceIndex
+        self.maskSliceIndex1 = maskSliceIndex1 ?? maskSliceIndex
+        self.maskBlend = maskBlend
         self.viewportRegion = viewportRegion
         self.framingViewportSize = framingViewportSize
     }
@@ -417,6 +423,8 @@ public final class DesktopWindowController: NSObject {
                     sourceDisplaySize: payload.sourceDisplaySize,
                     maskTexture: payload.maskTexture,
                     maskSliceIndex: payload.maskSliceIndex,
+                    maskSliceIndex1: payload.maskSliceIndex1,
+                    maskBlend: payload.maskBlend,
                     renderPassDescriptor: passDescriptor,
                     drawable: drawable,
                     viewportSize: entry.metalView.metalLayer.drawableSize,

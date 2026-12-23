@@ -23,10 +23,22 @@ struct StyleControlsView: View {
                 HStack {
                     SectionHeaderLabel(title: "ASCII Region", systemImage: "person.crop.rectangle")
                     Spacer()
-                    if coordinator.isAnalyzingSubject {
+                    if coordinator.isDownloadingAIModel {
                         AppleStatusPill(
-                            text: String(format: "Analyzing %.0f%%", coordinator.subjectAnalysisProgress * 100),
+                            text: String(format: "AI Model %.0f%%", coordinator.aiModelDownloadProgress * 100),
+                            tint: .blue
+                        )
+                    } else if coordinator.isAnalyzingSubject {
+                        AppleStatusPill(
+                            text: String(format: "Extracting %.0f%%", coordinator.subjectAnalysisProgress * 100),
                             tint: .orange
+                        )
+                    } else if coordinator.config.maskMode != .full {
+                        AppleStatusPill(
+                            text: coordinator.subjectStatusLabel.isEmpty
+                                ? (coordinator.config.segmentationBackend == .birefNetLite && coordinator.isAIModelInstalled ? "BiRefNet AI" : "Vision")
+                                : coordinator.subjectStatusLabel,
+                            tint: .secondary
                         )
                     }
                 }
@@ -40,10 +52,17 @@ struct StyleControlsView: View {
                 .labelsHidden()
 
                 if coordinator.config.maskMode != .full {
+                    InspectorSliderRow(
+                        title: "Subject Backdrop",
+                        value: $coordinator.config.subjectBackdrop,
+                        range: ASCIIVisualConfig.subjectBackdropRange,
+                        format: "%.2f"
+                    )
+
                     Text(
                         coordinator.config.maskMode == .subjectOnly
-                            ? "Renders ASCII art only on the subject while keeping a smooth, eye-friendly background."
-                            : "Renders ASCII art on the background while keeping the subject crisp and clear."
+                            ? "Extracts the subject and merges ASCII glyphs cleanly over the untouched original background."
+                            : "Renders ASCII art on the background while keeping the extracted subject crisp and clear."
                     )
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)

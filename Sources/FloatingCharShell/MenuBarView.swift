@@ -156,6 +156,8 @@ public struct MenuBarView: View {
 
     private var statusDotColor: Color {
         if coordinator.isLoadingMedia { return .yellow }
+        if coordinator.isDownloadingAIModel { return .blue }
+        if coordinator.isAnalyzingSubject { return .orange }
         if !coordinator.connectedDisplays.isEmpty && coordinator.activeDisplayCount == 0 { return .orange }
         if coordinator.currentMediaKind == .photo { return .blue }
         if coordinator.decision.shouldAnimate { return .green }
@@ -164,6 +166,12 @@ public struct MenuBarView: View {
 
     private var statusSubtitle: String {
         if coordinator.isLoadingMedia { return "Loading wallpaper…" }
+        if coordinator.isDownloadingAIModel {
+            return String(format: "Downloading AI Model · %.0f%%", coordinator.aiModelDownloadProgress * 100)
+        }
+        if coordinator.isAnalyzingSubject {
+            return String(format: "Extracting foreground · %.0f%%", coordinator.subjectAnalysisProgress * 100)
+        }
         if !coordinator.connectedDisplays.isEmpty && coordinator.activeDisplayCount == 0 {
             return "No displays selected"
         }
@@ -273,6 +281,24 @@ public struct MenuBarView: View {
                     .font(.system(size: 10.5))
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if coordinator.isDownloadingAIModel {
+                HStack(spacing: 6) {
+                    ProgressView(value: coordinator.aiModelDownloadProgress)
+                        .controlSize(.mini)
+                    Text(String(format: "AI Model · %.0f%%", coordinator.aiModelDownloadProgress * 100))
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.blue)
+                        .fixedSize()
+                }
+            } else if coordinator.isAnalyzingSubject {
+                HStack(spacing: 6) {
+                    ProgressView(value: coordinator.subjectAnalysisProgress)
+                        .controlSize(.mini)
+                    Text(String(format: "Extracting foreground · %.0f%%", coordinator.subjectAnalysisProgress * 100))
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.orange)
+                        .fixedSize()
+                }
             } else if coordinator.isEncodingRAM {
                 HStack(spacing: 6) {
                     ProgressView(value: coordinator.ramEncodeProgress)
@@ -289,6 +315,14 @@ public struct MenuBarView: View {
                 )
                 .font(.system(size: 10).monospacedDigit())
                 .foregroundStyle(.green)
+            } else if coordinator.currentMediaURL != nil && coordinator.config.maskMode != .full {
+                let regionLabel = coordinator.config.maskMode == .subjectOnly ? "Subject ASCII" : "Background ASCII"
+                let engineLabel = coordinator.subjectStatusLabel.isEmpty
+                    ? (coordinator.config.segmentationBackend == .birefNetLite ? "BiRefNet AI" : "Vision")
+                    : coordinator.subjectStatusLabel
+                Label("\(regionLabel) · \(engineLabel)", systemImage: "person.crop.rectangle")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
             }
         }
     }

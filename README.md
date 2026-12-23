@@ -4,7 +4,7 @@
 
 Built with **Swift 6**, **Metal**, **SwiftUI**, and **AppKit** — zero external dependencies, strict **< 200 MB RAM** footprint, and low CPU/battery impact.
 
-![Version](https://img.shields.io/badge/version-1.8.1-blue)
+![Version](https://img.shields.io/badge/version-1.8.2-blue)
 ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-6.0-orange)
 ![License](https://img.shields.io/badge/license-Apache%202.0-green)

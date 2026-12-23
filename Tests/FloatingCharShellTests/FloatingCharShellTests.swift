@@ -137,6 +137,7 @@ struct FloatingCharShellTests {
 
         let store = AppSettingsStore(defaults: defaults)
         let coordinator = WallpaperCoordinator(settingsStore: store, attachDesktopWindows: false)
+        coordinator.config.maskMode = .full
         await coordinator.loadMedia(from: p1, persistSelection: true)
 
         #expect(coordinator.currentMediaKind == .photo)
@@ -475,8 +476,21 @@ struct FloatingCharShellTests {
         CGImageDestinationAddImage(dest, f2, frameProps as CFDictionary)
         #expect(CGImageDestinationFinalize(dest))
 
+        let tempModelsDir = FileManager.default.temporaryDirectory.appendingPathComponent("fc-gif-models-\(UUID().uuidString)")
+        let tempCacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("fc-gif-cache-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: tempModelsDir)
+            try? FileManager.default.removeItem(at: tempCacheDir)
+        }
         let store = AppSettingsStore(defaults: defaults)
-        let coordinator = WallpaperCoordinator(settingsStore: store, attachDesktopWindows: false)
+        let coordinator = WallpaperCoordinator(
+            settingsStore: store,
+            attachDesktopWindows: false,
+            allowModelAutoDownload: false,
+            modelManager: BiRefNetModelManager(modelsDirectory: tempModelsDir),
+            matteDiskCache: MatteDiskCache(cacheDirectory: tempCacheDir)
+        )
+        coordinator.config.segmentationBackend = .appleVision
         await coordinator.loadMedia(from: tempGIF, persistSelection: false)
         await coordinator.waitForRAMEncodesForTesting()
         // Allow MainActor hop that applies the finished bank.
@@ -727,16 +741,15 @@ struct FloatingCharShellTests {
             modelManager: BiRefNetModelManager(modelsDirectory: tempModelsDir),
             matteDiskCache: MatteDiskCache(cacheDirectory: tempCacheDir)
         )
+        // Default config now starts in .subjectOnly foreground ASCII mode.
+        #expect(coordinator.config.maskMode == .subjectOnly)
         coordinator.config.segmentationBackend = .appleVision
         await coordinator.loadMedia(from: tempPNG, persistSelection: false)
-        let initialDraws = coordinator.drawCount
-
-        coordinator.config.maskMode = .subjectOnly
         await coordinator.waitForSubjectMasksForTesting()
         try await Task.sleep(nanoseconds: 50_000_000)
 
         #expect(coordinator.isAnalyzingSubject == false)
-        #expect(coordinator.drawCount > initialDraws)
+        #expect(coordinator.drawCount >= 1)
         #expect(coordinator.hasActivePlaybackTimer == false)
         coordinator.shutdown()
     }

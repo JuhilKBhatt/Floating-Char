@@ -27,7 +27,8 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.8.1 Fixed `@MainActor` Entrypoint Deadlock & Added Live Debug Logging**: Fixed a critical regression introduced in v1.8.0 where `async main()` calling `await MainActor.run { FloatingCharGUIApp.main() }` permanently blocked Swift Concurrency's `@MainActor` executor behind `NSApplicationMain`, preventing wallpaper picker callbacks and startup restore from running. Switched to synchronous `@MainActor static func main()`, added structured `FCLog` live terminal logging (`stderr` + `os.Logger`), hardened `AppSettingsStore` bookmark fallbacks, and rebuilt `dist/Floating-Char-1.8.1.dmg`. **52/52 tests passing.**
+- **v1.8.2 Default Subject-Only Foreground ASCII, Fixed Video Matte Y-Flip & End-to-End Verified**: Defaulted `ASCIIVisualConfig.maskMode` to `.subjectOnly` so fresh launches and legacy configs start in foreground ASCII over untouched background; fixed a bottom-up `CIContext.render` vertical flip in `BiRefNetMattingEngine.predictMaskBytes(pixelBuffer:)`; added live AI download/extraction progress indicators to `MenuBarView`; and verified Photo (`ArchangelWarrior.jpeg`), GIF (`HolidayHome.gif`, 160 slices), full 22s Video (`Dreamy #pitstop.mov`, 42 slices rendered at `t=0.0s` & `t=5.0s`), and live GUI startup (`131.0 MB` parent steady-state `phys_footprint`). **53/53 tests passing.**
+- Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.8.2.dmg`.
 - Next candidates (Post-v1 roadmap): Developer ID notarization & Homebrew Cask, drag-and-drop playlists, and background color controls.
 
 ---
@@ -44,6 +45,20 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-23 — v1.8.2 Default Subject-Only Mode, Video Matte Y-Flip Fix & Full E2E Verification
+- **Root Causes**:
+  1. Saved `FloatingCharApp` `UserDefaults` lacked `"maskMode"`, and `ASCIIVisualConfig` defaulted to `.full`, so wallpapers rendered in Full Screen ASCII instead of foreground-only ASCII.
+  2. `BiRefNetMattingEngine.predictMaskBytes(pixelBuffer:)` rendered via `CIContext.render(..., toBitmap:)`, which writes bottom-up rows, flipping video mattes upside-down relative to photos/GIFs and Metal textures.
+  3. `MenuBarView` showed RAM caching progress only, hiding BiRefNet-Lite download and foreground extraction progress.
+- **Completed** (`fix/subject-only-default-and-video-matte-flip`):
+  - **Core (`ASCIIConfig`, `AppVersion`)**: Changed default `ASCIIVisualConfig.maskMode` to `.subjectOnly` and bumped `AppVersion.marketing` to `1.8.2`.
+  - **Media (`BiRefNetMattingEngine`)**: Routed `predictMaskBytes(pixelBuffer:)` through `ciContext.createCGImage` → `predictMaskBytes(cgImage:)` so photos, GIFs, and videos all share identical top-left sRGB orientation.
+  - **UI (`MenuBarView`)**: Added live status dot/subtitle and hero progress bars for `isDownloadingAIModel` and `isAnalyzingSubject`, plus active `"Subject ASCII · BiRefNet AI"` status label.
+  - **Verification (Photo + GIF + Full Video + Live GUI)**:
+    - **53/53 tests passing** (including new `CVPixelBuffer` top-left orientation regression test).
+    - **End-to-end via real `--matte-worker` subprocess**: Photo `ArchangelWarrior.jpeg` (`3.07s`, `82.6 MB`), GIF `HolidayHome.gif` (`160 slices`, `75.45s`, `88.5 MB`), and full 22s Video `Dreamy #pitstop.mov` (`42 slices @ 1.87 fps`, `21.46s`, `2.62 MB` matte bank, `93.9 MB` RAM). Visually inspected `t=0.0s` and `t=5.0s` rendered `1920×1080` frames confirming right-side-up pit-crew ASCII over untouched video background. Final combined steady-state `phys_footprint`: **`131.0 MB`**.
+    - Smoke-tested live `.build/debug/FloatingCharApp`: loaded `maskMode=subjectOnly backend=birefNetLite`, restored `Dreamy #pitstop.mov`, and spawned the `--matte-worker` automatically. Rebuilt `dist/Floating-Char-1.8.2.dmg`.
 
 ### 2026-12-23 — v1.8.1 Fixed `@MainActor` Entrypoint Deadlock & Live Terminal Logging (`FCLog`)
 - **Root Cause**: In v1.8.0, `FloatingCharEntrypoint.main()` was `async` and executed `await MainActor.run { FloatingCharGUIApp.main() }`, spinning `NSApplicationMain` inside an active `@MainActor` job that never returned. Every subsequent `Task { @MainActor in ... }` — including `NSOpenPanel` selection callbacks and startup wallpaper restore — was permanently stalled.

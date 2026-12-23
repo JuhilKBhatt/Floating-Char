@@ -321,7 +321,7 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
         ramp: CharacterRamp = .dense,
         cellWidth: Double = HDDensityPreset.hd.cellWidthPoints,
         colorMode: ColorMode = .fullColor,
-        maskMode: ASCIIMaskMode = .full,
+        maskMode: ASCIIMaskMode = .subjectOnly,
         segmentationBackend: SubjectSegmentationBackend = .birefNetLite,
         subjectBackdrop: Double = 0.84,
         colorDepth: ColorDepth = .tenBit,

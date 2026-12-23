@@ -1,6 +1,21 @@
 import AppKit
+import Darwin
+import FloatingCharMedia
 import FloatingCharShell
 import SwiftUI
+
+@main
+enum FloatingCharEntrypoint {
+    static func main() async {
+        if CommandLine.arguments.contains("--matte-worker") {
+            let code = await BiRefNetWorkerCLI.run(arguments: CommandLine.arguments)
+            Darwin.exit(code)
+        }
+        await MainActor.run {
+            FloatingCharGUIApp.main()
+        }
+    }
+}
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -18,8 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-@main
-struct FloatingCharApp: App {
+struct FloatingCharGUIApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {

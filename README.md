@@ -4,7 +4,7 @@
 
 Built with **Swift 6**, **Metal**, **SwiftUI**, and **AppKit** — zero external dependencies, strict **< 200 MB RAM** footprint, and low CPU/battery impact.
 
-![Version](https://img.shields.io/badge/version-1.7.0-blue)
+![Version](https://img.shields.io/badge/version-1.8.0-blue)
 ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-6.0-orange)
 ![License](https://img.shields.io/badge/license-Apache%202.0-green)
@@ -17,10 +17,12 @@ Built with **Swift 6**, **Metal**, **SwiftUI**, and **AppKit** — zero external
   - **Static photos**: PNG, JPEG, HEIC, WebP, TIFF, and AVIF via `ImageIO` (16-bit Display P3, downsampled to `1600 px` for ASCII cell sampling; renders **1 frame** and idles at **0% CPU/GPU**).
   - **Animated GIFs**: Streaming `ImageIO` decode (`kCGImagePropertyGIFUnclampedDelayTime`, clamping `< 20ms` to `100ms`) baked into a GPU-private `rgba8Unorm` `type2DArray`.
   - **Local videos**: MP4 and MOV pre-encoded into compact hardware **NV12** (`r8Unorm` Y + half-res `rg8Unorm` CbCr, `1.5 B/px`) `type2DArray` GPU textures so `AVPlayer` and `VTDecoderXPCService` shut down completely during replay. Automatic zero-copy `AVFoundation` streaming fallback when RAM cache is `Off` or media exceeds the budget (`BGRA8` for 8-bit sources, `rgba16Float` for HDR/deep-color).
-- **Subject-Only & Background-Only ASCII Masking (Apple Vision Neural Engine)**
-  - Choose **Full Screen**, **Subject Only**, or **Background** in **Style → ASCII Region** across **photos, animated GIFs, and videos**.
-  - Uses `VNGenerateForegroundInstanceMaskRequest` with automatic `VNGenerateAttentionBasedSaliencyImageRequest` fallback so the foreground subject renders as crisp ASCII art over the smooth, eye-friendly original background (or vice versa) with feathered un-clipped glyph edges.
-  - Video masks are sampled into a compact `10 Hz` `160×160` GPU-private `.r8Unorm` `type2DArray` (~`3–5 MB`), while keeping native-resolution video backgrounds when masked.
+- **Subject-Only & Background-Only ASCII Masking (BiRefNet-Lite AI / Apple Vision)**
+  - Choose **Full Screen**, **Subject Only**, or **Background** in **Style → ASCII Region** across **photos, animated GIFs, and videos**, with an adjustable **Subject Backdrop** slider.
+  - Uses open-source **BiRefNet-Lite (MIT)** CoreML foreground segmentation (downloaded on demand into `~/Library/Application Support/Floating-Char/Models/` with SHA-256 verification so the `.dmg` stays **2.2 MB**) with **Apple Vision** built-in fallback.
+  - Runs extraction in a short-lived headless `--matte-worker` subprocess that exits immediately afterward so macOS reclaims **100%** of CoreML/MPSGraph memory (`0 MB` idle AI RAM, `0%` post-processing AI compute).
+  - Extracted alpha mattes are cached on disk (`.lzfse`-compressed `.fcmatte` files) and composited at **per-pixel alpha resolution** in Metal so diagonal wings, hair, and fine details merge cleanly over the untouched original background with zero boxy cell borders.
+  - Video masks use adaptive keyframe sampling with temporal EMA smoothing and smooth per-frame shader interpolation (`maskSlice0`/`maskSlice1`/`maskBlend`), reclaiming duplicate `48 MB` video RAM banks during masked playback and capping 4K streams to `1080p`.
 - **Two-Pass Metal GPU ASCII Pipeline**
   - Mipmapped `64×128` `type2DArray` glyph atlas rendered once via `CoreText` (LRU-cached by ramp + font; resizing never rebuilds glyphs).
   - **Pass 1 (`asciiCellCompute`)**: Runs once per ASCII cell — 2×2 box filter, 4-neighbor edge sharpness, perceptual luminance curve, tone/gamma, glyph selection, stroke-brightness lift, and ambient underlay.

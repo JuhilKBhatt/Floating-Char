@@ -43,13 +43,120 @@ public final class SubjectMaskBank: @unchecked Sendable {
         guard frameCount > 0 else { return 0 }
         return ((index % frameCount) + frameCount) % frameCount
     }
+
+    @inline(__always)
+    public func interpolatedSlices(forTime seconds: Double) -> (slice0: Int, slice1: Int, blend: Float) {
+        guard frameCount > 1, seconds.isFinite, seconds >= 0 else { return (0, 0, 0) }
+        let exact = seconds * sampleFPS
+        let base = Int(floor(exact))
+        let frac = Float(exact - floor(exact))
+        let s0 = max(0, base) % frameCount
+        let s1 = (s0 + 1) % frameCount
+        return (s0, s1, min(1, max(0, frac)))
+    }
+
+    @inline(__always)
+    public func interpolatedSlices(forFrame index: Int) -> (slice0: Int, slice1: Int, blend: Float) {
+        let s = sliceIndex(forFrame: index)
+        return (s, s, 0)
+    }
 }
 
-/// Generates soft foreground subject masks for photos, GIFs, and videos using Apple's native
-/// Neural Engine `Vision` framework (`VNGenerateForegroundInstanceMaskRequest` with automatic
-/// attention-based saliency fallback for wide scenes without isolated cutouts).
+/// Generates soft foreground subject masks for photos, GIFs, and videos using either
+/// open-source `BiRefNet-Lite` (MIT CoreML, loaded strictly during extraction then unloaded)
+/// or Apple's built-in Neural Engine `Vision` framework fallback.
 public enum SubjectMaskGenerator {
     private static let blitBatchSize = 4
+
+    /// Uploads raw contiguous grayscale slice bytes (`sliceCount * width * height`) into a GPU-private
+    /// `type2DArray` `.r8Unorm` `SubjectMaskBank`.
+    public static func makeMaskBank(
+        from slicesBytes: Data,
+        width: Int,
+        height: Int,
+        sliceCount: Int,
+        sampleFPS: Double,
+        device: MTLDevice
+    ) throws -> SubjectMaskBank {
+        let w = max(1, width)
+        let h = max(1, height)
+        let count = max(1, sliceCount)
+        let bytesPerImage = w * h
+        guard slicesBytes.count >= count * bytesPerImage,
+              let queue = device.makeCommandQueue() else {
+            throw MediaError.metalAllocationFailed
+        }
+
+        let stagingDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r8Unorm,
+            width: w,
+            height: h,
+            mipmapped: false
+        )
+        stagingDesc.usage = [.shaderRead]
+        stagingDesc.storageMode = .shared
+
+        let poolCount = min(blitBatchSize, count)
+        var stagingPool: [MTLTexture] = []
+        stagingPool.reserveCapacity(poolCount)
+        for _ in 0..<poolCount {
+            guard let tex = device.makeTexture(descriptor: stagingDesc) else {
+                throw MediaError.metalAllocationFailed
+            }
+            stagingPool.append(tex)
+        }
+
+        let arrayDesc = MTLTextureDescriptor()
+        arrayDesc.textureType = .type2DArray
+        arrayDesc.pixelFormat = .r8Unorm
+        arrayDesc.width = w
+        arrayDesc.height = h
+        arrayDesc.arrayLength = count
+        arrayDesc.usage = [.shaderRead]
+        arrayDesc.storageMode = .private
+
+        guard let maskArray = device.makeTexture(descriptor: arrayDesc) else {
+            throw MediaError.metalAllocationFailed
+        }
+
+        let origin = MTLOrigin(x: 0, y: 0, z: 0)
+        let copySize = MTLSize(width: w, height: h, depth: 1)
+
+        var slice = 0
+        while slice < count {
+            let batchEnd = min(count, slice + poolCount)
+            guard let cb = queue.makeCommandBuffer(),
+                  let blit = cb.makeBlitCommandEncoder() else {
+                throw MediaError.metalAllocationFailed
+            }
+            for i in slice..<batchEnd {
+                let stagingTex = stagingPool[i - slice]
+                let byteStart = slicesBytes.startIndex + i * bytesPerImage
+                let byteEnd = byteStart + bytesPerImage
+                slicesBytes[byteStart..<byteEnd].withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    stagingTex.replace(
+                        region: MTLRegionMake2D(0, 0, w, h),
+                        mipmapLevel: 0,
+                        withBytes: base,
+                        bytesPerRow: w
+                    )
+                }
+                blit.copy(from: stagingTex, sourceSlice: 0, sourceLevel: 0, sourceOrigin: origin, sourceSize: copySize, to: maskArray, destinationSlice: i, destinationLevel: 0, destinationOrigin: origin)
+            }
+            blit.endEncoding()
+            cb.commit()
+            cb.waitUntilCompleted()
+            slice = batchEnd
+        }
+
+        return SubjectMaskBank(
+            textureArray: maskArray,
+            frameCount: count,
+            sampleFPS: sampleFPS,
+            memoryBytes: count * bytesPerImage
+        )
+    }
 
     /// Computes a `targetWidth × targetHeight` grayscale (`0...255`) subject mask.
     public static func computeMaskBytes(
@@ -118,10 +225,22 @@ public enum SubjectMaskGenerator {
     public static func generatePhotoMaskTexture(
         from url: URL,
         device: MTLDevice,
-        dimension: Int = 512
+        dimension: Int? = nil,
+        backend: SubjectSegmentationBackend = .appleVision,
+        compiledModelURL: URL? = nil,
+        diskCache: MatteDiskCache? = nil
     ) throws -> MTLTexture {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw MediaError.fileNotFound(url.lastPathComponent)
+        }
+
+        let useBiRefNet = (backend == .birefNetLite && compiledModelURL != nil)
+        let effectiveBackend: SubjectSegmentationBackend = useBiRefNet ? .birefNetLite : .appleVision
+        let dim = max(16, dimension ?? (useBiRefNet ? 1024 : 512))
+
+        if let diskCache,
+           let cached = diskCache.load(mediaURL: url, backend: effectiveBackend, width: dim, height: dim, sampleFPS: 1.0) {
+            return try makeSingleSliceMaskTexture(bytes: [UInt8](cached.rawBytes), width: dim, height: dim, device: device)
         }
 
         let cgImage: CGImage = try autoreleasepool {
@@ -143,29 +262,76 @@ public enum SubjectMaskGenerator {
             return img
         }
 
-        let dim = max(16, dimension)
         let bytes: [UInt8] = autoreleasepool {
+            if useBiRefNet, let modelURL = compiledModelURL {
+                if let workerURL = BiRefNetSubprocessRunner.locateWorkerExecutable(),
+                   let workerBytes = try? BiRefNetSubprocessRunner.runPhotoSync(
+                    workerURL: workerURL,
+                    inputURL: url,
+                    modelURL: modelURL,
+                    dimension: dim
+                   ) {
+                    return workerBytes
+                }
+                if let engine = try? BiRefNetMattingEngine(compiledModelURL: modelURL),
+                   let predicted = try? engine.predictMaskBytes(cgImage: cgImage, targetWidth: dim, targetHeight: dim) {
+                    return predicted
+                }
+            }
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
             return computeMaskBytes(from: handler, targetWidth: dim, targetHeight: dim)
         }
+
+        diskCache?.save(
+            mediaURL: url,
+            backend: effectiveBackend,
+            width: dim,
+            height: dim,
+            sliceCount: 1,
+            sampleFPS: 1.0,
+            rawBytes: Data(bytes)
+        )
         return try makeSingleSliceMaskTexture(bytes: bytes, width: dim, height: dim, device: device)
     }
 
     public static func generateInitialVideoMaskTexture(
         from url: URL,
         device: MTLDevice,
-        dimension: Int = 256
+        dimension: Int? = nil,
+        backend: SubjectSegmentationBackend = .appleVision,
+        compiledModelURL: URL? = nil
     ) async throws -> MTLTexture {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw MediaError.fileNotFound(url.lastPathComponent)
         }
+        let useBiRefNet = (backend == .birefNetLite && compiledModelURL != nil)
+        let dim = max(16, dimension ?? (useBiRefNet ? 512 : 256))
+
+        if useBiRefNet,
+           let modelURL = compiledModelURL,
+           let workerURL = BiRefNetSubprocessRunner.locateWorkerExecutable(),
+           let workerBytes = try? await BiRefNetSubprocessRunner.runSingleFrame(
+            workerURL: workerURL,
+            kind: .videoInit,
+            inputURL: url,
+            modelURL: modelURL,
+            dimension: dim
+           ) {
+            return try makeSingleSliceMaskTexture(bytes: workerBytes, width: dim, height: dim, device: device)
+        }
+
         let asset = AVURLAsset(url: url)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 1280, height: 1280)
         let cgImage = try await generator.image(at: .zero).image
-        let dim = max(16, dimension)
         let bytes: [UInt8] = autoreleasepool {
+            if useBiRefNet,
+               let modelURL = compiledModelURL,
+               let engine = try? BiRefNetMattingEngine(compiledModelURL: modelURL),
+               let predicted = try? engine.predictMaskBytes(cgImage: cgImage, targetWidth: dim, targetHeight: dim) {
+                return predicted
+            }
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
             return computeMaskBytes(from: handler, targetWidth: dim, targetHeight: dim)
         }
@@ -175,7 +341,10 @@ public enum SubjectMaskGenerator {
     public static func encodeGIFMaskBank(
         url: URL,
         device: MTLDevice,
-        dimension: Int = 160,
+        dimension: Int? = nil,
+        backend: SubjectSegmentationBackend = .appleVision,
+        compiledModelURL: URL? = nil,
+        diskCache: MatteDiskCache? = nil,
         onProgress: (@Sendable (Double) -> Void)? = nil,
         isCancelled: (@Sendable () -> Bool)? = nil
     ) async throws -> SubjectMaskBank? {
@@ -184,6 +353,57 @@ public enum SubjectMaskGenerator {
         }
         guard let queue = device.makeCommandQueue() else {
             throw MediaError.metalAllocationFailed
+        }
+
+        let useBiRefNet = (backend == .birefNetLite && compiledModelURL != nil)
+        let effectiveBackend: SubjectSegmentationBackend = useBiRefNet ? .birefNetLite : .appleVision
+        let dim = max(16, dimension ?? (useBiRefNet ? 256 : 160))
+
+        if let diskCache,
+           let cached = diskCache.load(mediaURL: url, backend: effectiveBackend, width: dim, height: dim, sampleFPS: 15.0) {
+            onProgress?(1.0)
+            return try makeMaskBank(
+                from: cached.rawBytes,
+                width: cached.width,
+                height: cached.height,
+                sliceCount: cached.sliceCount,
+                sampleFPS: cached.sampleFPS,
+                device: device
+            )
+        }
+
+        if useBiRefNet,
+           let modelURL = compiledModelURL,
+           let workerURL = BiRefNetSubprocessRunner.locateWorkerExecutable() {
+            guard let seq = try await BiRefNetSubprocessRunner.runSequence(
+                workerURL: workerURL,
+                kind: .gif,
+                inputURL: url,
+                modelURL: modelURL,
+                dimension: dim,
+                sampleFPS: 15.0,
+                onProgress: onProgress,
+                isCancelled: isCancelled
+            ) else {
+                return nil
+            }
+            diskCache?.save(
+                mediaURL: url,
+                backend: .birefNetLite,
+                width: dim,
+                height: dim,
+                sliceCount: seq.sliceCount,
+                sampleFPS: seq.effectiveFPS,
+                rawBytes: seq.bytes
+            )
+            return try makeMaskBank(
+                from: seq.bytes,
+                width: dim,
+                height: dim,
+                sliceCount: seq.sliceCount,
+                sampleFPS: seq.effectiveFPS,
+                device: device
+            )
         }
 
         let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
@@ -196,8 +416,17 @@ public enum SubjectMaskGenerator {
         }
 
         let sliceCount = min(RAMFrameBankPlanner.maxArraySlices, totalFrames)
-        let dim = max(16, dimension)
         let bytesPerImage = dim * dim
+        let shouldCacheBytes = diskCache != nil && (sliceCount * bytesPerImage <= 32 * 1024 * 1024)
+        var cacheBuffer = Data()
+        if shouldCacheBytes {
+            cacheBuffer.reserveCapacity(sliceCount * bytesPerImage)
+        }
+
+        // Scoped CoreML engine released immediately when this function returns.
+        let birefEngine: BiRefNetMattingEngine? = useBiRefNet
+            ? compiledModelURL.flatMap { try? BiRefNetMattingEngine(compiledModelURL: $0) }
+            : nil
 
         let stagingDesc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .r8Unorm,
@@ -252,6 +481,8 @@ public enum SubjectMaskGenerator {
             pending.removeAll(keepingCapacity: true)
         }
 
+        var previousBytes: [UInt8]?
+        var writtenCount = 0
         let frameOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
         for index in 0..<sliceCount {
             if isCancelled?() == true {
@@ -264,8 +495,24 @@ public enum SubjectMaskGenerator {
                 guard let image = CGImageSourceCreateImageAtIndex(imageSource, index, frameOptions as CFDictionary) else {
                     return
                 }
-                let handler = VNImageRequestHandler(cgImage: image, options: [:])
-                let bytes = computeMaskBytes(from: handler, targetWidth: dim, targetHeight: dim)
+                let rawBytes: [UInt8]
+                if let birefEngine,
+                   let predicted = try? birefEngine.predictMaskBytes(cgImage: image, targetWidth: dim, targetHeight: dim) {
+                    rawBytes = predicted
+                } else {
+                    let handler = VNImageRequestHandler(cgImage: image, options: [:])
+                    rawBytes = computeMaskBytes(from: handler, targetWidth: dim, targetHeight: dim)
+                }
+                let bytes = birefEngine != nil
+                    ? BiRefNetMattingEngine.applyTemporalEMA(current: rawBytes, previous: previousBytes)
+                    : rawBytes
+                previousBytes = bytes
+                if shouldCacheBytes {
+                    cacheBuffer.append(contentsOf: bytes)
+                }
+
+                let slice = writtenCount
+                writtenCount += 1
                 let stagingTex = stagingPool[pending.count]
                 bytes.withUnsafeBytes { raw in
                     guard let base = raw.baseAddress else { return }
@@ -276,7 +523,7 @@ public enum SubjectMaskGenerator {
                         bytesPerRow: dim
                     )
                 }
-                pending.append((stagingTex, index))
+                pending.append((stagingTex, slice))
                 if pending.count >= poolCount {
                     do {
                         try flushBatch()
@@ -287,18 +534,29 @@ public enum SubjectMaskGenerator {
                 }
             }
             if let batchError { throw batchError }
-            if flushed {
+            if flushed || birefEngine != nil {
                 onProgress?(min(0.99, Double(index + 1) / Double(sliceCount)))
                 await Task.yield()
             }
         }
 
         try flushBatch()
-        guard isCancelled?() != true else { return nil }
+        guard isCancelled?() != true, writtenCount > 0 else { return nil }
+        if shouldCacheBytes, cacheBuffer.count == writtenCount * bytesPerImage {
+            diskCache?.save(
+                mediaURL: url,
+                backend: effectiveBackend,
+                width: dim,
+                height: dim,
+                sliceCount: writtenCount,
+                sampleFPS: 15.0,
+                rawBytes: cacheBuffer
+            )
+        }
         onProgress?(1.0)
         return SubjectMaskBank(
             textureArray: maskArray,
-            frameCount: sliceCount,
+            frameCount: writtenCount,
             sampleFPS: 15.0,
             memoryBytes: sliceCount * bytesPerImage
         )
@@ -307,8 +565,11 @@ public enum SubjectMaskGenerator {
     public static func encodeVideoMaskBank(
         url: URL,
         device: MTLDevice,
-        sampleFPS: Double = 10.0,
-        dimension: Int = 160,
+        sampleFPS: Double? = nil,
+        dimension: Int? = nil,
+        backend: SubjectSegmentationBackend = .appleVision,
+        compiledModelURL: URL? = nil,
+        diskCache: MatteDiskCache? = nil,
         onProgress: (@Sendable (Double) -> Void)? = nil,
         isCancelled: (@Sendable () -> Bool)? = nil
     ) async throws -> SubjectMaskBank? {
@@ -318,6 +579,10 @@ public enum SubjectMaskGenerator {
         guard let queue = device.makeCommandQueue() else {
             throw MediaError.metalAllocationFailed
         }
+
+        let useBiRefNet = (backend == .birefNetLite && compiledModelURL != nil)
+        let effectiveBackend: SubjectSegmentationBackend = useBiRefNet ? .birefNetLite : .appleVision
+        let dim = max(16, dimension ?? (useBiRefNet ? 256 : 160))
 
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .video)
@@ -336,16 +601,67 @@ public enum SubjectMaskGenerator {
             : (assetDuration.isNumeric ? assetDuration.seconds : 0)
         guard rawDuration > 0 else { return nil }
 
+        let adaptiveBiRefNetFPS = min(4.0, max(1.5, 40.0 / max(1.0, rawDuration)))
+        let requestedSampleFPS = sampleFPS ?? (useBiRefNet ? adaptiveBiRefNetFPS : 10.0)
+        let clampedSampleFPS = max(1.0, min(requestedSampleFPS, nominalFPS))
+        let stride = max(1, Int(floor(nominalFPS / clampedSampleFPS)))
+        let effectiveSampleFPS = nominalFPS / Double(stride)
+
+        if let diskCache,
+           let cached = diskCache.load(mediaURL: url, backend: effectiveBackend, width: dim, height: dim, sampleFPS: effectiveSampleFPS) {
+            onProgress?(1.0)
+            return try makeMaskBank(
+                from: cached.rawBytes,
+                width: cached.width,
+                height: cached.height,
+                sliceCount: cached.sliceCount,
+                sampleFPS: cached.sampleFPS,
+                device: device
+            )
+        }
+
+        if useBiRefNet,
+           let modelURL = compiledModelURL,
+           let workerURL = BiRefNetSubprocessRunner.locateWorkerExecutable() {
+            guard let seq = try await BiRefNetSubprocessRunner.runSequence(
+                workerURL: workerURL,
+                kind: .video,
+                inputURL: url,
+                modelURL: modelURL,
+                dimension: dim,
+                sampleFPS: requestedSampleFPS,
+                onProgress: onProgress,
+                isCancelled: isCancelled
+            ) else {
+                return nil
+            }
+            diskCache?.save(
+                mediaURL: url,
+                backend: .birefNetLite,
+                width: dim,
+                height: dim,
+                sliceCount: seq.sliceCount,
+                sampleFPS: seq.effectiveFPS,
+                rawBytes: seq.bytes
+            )
+            return try makeMaskBank(
+                from: seq.bytes,
+                width: dim,
+                height: dim,
+                sliceCount: seq.sliceCount,
+                sampleFPS: seq.effectiveFPS,
+                device: device
+            )
+        }
+
         let isRotated = abs(preferredTransform.b) > 0.5 || abs(preferredTransform.c) > 0.5
         let displaySize = naturalSize.applying(preferredTransform)
         let uprightWidth = max(16, Int(abs(displaySize.width).rounded()))
         let uprightHeight = max(16, Int(abs(displaySize.height).rounded()))
 
-        // Empirical minimum for reliable Vision foreground instance cutouts is ~640 px max edge in 420v.
-        let decodeSize = RAMFrameBankPlanner.scaledEvenSize(width: uprightWidth, height: uprightHeight, maxDimension: 640)
-        let clampedSampleFPS = max(1.0, min(sampleFPS, nominalFPS))
-        let stride = max(1, Int(floor(nominalFPS / clampedSampleFPS)))
-        let effectiveSampleFPS = nominalFPS / Double(stride)
+        // BiRefNet gets crisp 1024px BGRA RGB detail; Vision uses 640px 420v.
+        let decodeMaxEdge = useBiRefNet ? 1024 : 640
+        let decodeSize = RAMFrameBankPlanner.scaledEvenSize(width: uprightWidth, height: uprightHeight, maxDimension: decodeMaxEdge)
         let estimatedSlices = min(RAMFrameBankPlanner.maxArraySlices, max(1, Int(ceil(rawDuration * effectiveSampleFPS))))
 
         let reader: AVAssetReader
@@ -355,8 +671,9 @@ public enum SubjectMaskGenerator {
             throw MediaError.corruptMedia(error.localizedDescription)
         }
 
+        let pixelFormat = useBiRefNet ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         let outputSettings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
             kCVPixelBufferWidthKey as String: decodeSize.width,
             kCVPixelBufferHeightKey as String: decodeSize.height
         ]
@@ -403,7 +720,18 @@ public enum SubjectMaskGenerator {
             }
         }
 
-        let dim = max(16, dimension)
+        let bytesPerImage = dim * dim
+        let shouldCacheBytes = diskCache != nil && (estimatedSlices * bytesPerImage <= 32 * 1024 * 1024)
+        var cacheBuffer = Data()
+        if shouldCacheBytes {
+            cacheBuffer.reserveCapacity(estimatedSlices * bytesPerImage)
+        }
+
+        // Scoped CoreML engine released immediately when this function returns.
+        let birefEngine: BiRefNetMattingEngine? = useBiRefNet
+            ? compiledModelURL.flatMap { try? BiRefNetMattingEngine(compiledModelURL: $0) }
+            : nil
+
         let stagingDesc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .r8Unorm,
             width: dim,
@@ -457,6 +785,7 @@ public enum SubjectMaskGenerator {
             pending.removeAll(keepingCapacity: true)
         }
 
+        var previousBytes: [UInt8]?
         var decodedIndex = 0
         var writtenCount = 0
         var reachedEOF = false
@@ -468,6 +797,7 @@ public enum SubjectMaskGenerator {
                 return nil
             }
             var flushed = false
+            var keptFrame = false
             var batchError: Error?
             autoreleasepool {
                 guard let sb = output.copyNextSampleBuffer() else {
@@ -477,9 +807,24 @@ public enum SubjectMaskGenerator {
                 let keep = (decodedIndex % stride == 0)
                 decodedIndex += 1
                 guard keep, let pb = CMSampleBufferGetImageBuffer(sb) else { return }
+                keptFrame = true
 
-                let handler = VNImageRequestHandler(cvPixelBuffer: pb, options: [:])
-                let bytes = computeMaskBytes(from: handler, targetWidth: dim, targetHeight: dim)
+                let rawBytes: [UInt8]
+                if let birefEngine,
+                   let predicted = try? birefEngine.predictMaskBytes(pixelBuffer: pb, targetWidth: dim, targetHeight: dim) {
+                    rawBytes = predicted
+                } else {
+                    let handler = VNImageRequestHandler(cvPixelBuffer: pb, options: [:])
+                    rawBytes = computeMaskBytes(from: handler, targetWidth: dim, targetHeight: dim)
+                }
+                let bytes = birefEngine != nil
+                    ? BiRefNetMattingEngine.applyTemporalEMA(current: rawBytes, previous: previousBytes)
+                    : rawBytes
+                previousBytes = bytes
+                if shouldCacheBytes {
+                    cacheBuffer.append(contentsOf: bytes)
+                }
+
                 let slice = writtenCount
                 writtenCount += 1
 
@@ -504,7 +849,7 @@ public enum SubjectMaskGenerator {
                 }
             }
             if let batchError { throw batchError }
-            if flushed {
+            if flushed || (birefEngine != nil && keptFrame) {
                 let now = CFAbsoluteTimeGetCurrent()
                 if now - lastReport >= 0.08 {
                     lastReport = now
@@ -516,12 +861,23 @@ public enum SubjectMaskGenerator {
 
         try flushBatch()
         guard isCancelled?() != true, writtenCount > 0 else { return nil }
+        if shouldCacheBytes, cacheBuffer.count == writtenCount * bytesPerImage {
+            diskCache?.save(
+                mediaURL: url,
+                backend: effectiveBackend,
+                width: dim,
+                height: dim,
+                sliceCount: writtenCount,
+                sampleFPS: effectiveSampleFPS,
+                rawBytes: cacheBuffer
+            )
+        }
         onProgress?(1.0)
         return SubjectMaskBank(
             textureArray: maskArray,
             frameCount: writtenCount,
             sampleFPS: effectiveSampleFPS,
-            memoryBytes: estimatedSlices * dim * dim
+            memoryBytes: estimatedSlices * bytesPerImage
         )
     }
 

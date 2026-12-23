@@ -68,6 +68,19 @@ public enum ASCIIMaskMode: String, CaseIterable, Equatable, Hashable, Codable, S
     }
 }
 
+/// Foreground/background segmentation engine used for Subject Only and Background ASCII modes.
+public enum SubjectSegmentationBackend: String, CaseIterable, Equatable, Hashable, Codable, Sendable {
+    case birefNetLite
+    case appleVision
+
+    public var displayName: String {
+        switch self {
+        case .birefNetLite: "BiRefNet-Lite AI (MIT)"
+        case .appleVision: "Apple Vision (Built-in)"
+        }
+    }
+}
+
 /// Output coloring mode applied in the Metal ASCII shader.
 public enum ColorMode: String, CaseIterable, Equatable, Hashable, Codable, Sendable {
     case fullColor
@@ -241,6 +254,7 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
     public static let saturationRange: ClosedRange<Double> = 0.0...2.5
     public static let sharpnessRange: ClosedRange<Double> = 0.0...1.5
     public static let backgroundBleedRange: ClosedRange<Double> = 0.0...0.5
+    public static let subjectBackdropRange: ClosedRange<Double> = 0.0...1.0
     public static let fpsRange: ClosedRange<Double> = 1...120
     public static let defaultMaxFPS: Double = 30
     public static let lowPowerMaxFPS: Double = 15
@@ -265,6 +279,10 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
     }
     public var colorMode: ColorMode
     public var maskMode: ASCIIMaskMode
+    public var segmentationBackend: SubjectSegmentationBackend
+    public var subjectBackdrop: Double {
+        didSet { subjectBackdrop = subjectBackdrop.clamped(to: Self.subjectBackdropRange) }
+    }
     public var colorDepth: ColorDepth
     public var palette: ColorPalette
     public var scalingMode: ScalingMode
@@ -304,6 +322,8 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
         cellWidth: Double = HDDensityPreset.hd.cellWidthPoints,
         colorMode: ColorMode = .fullColor,
         maskMode: ASCIIMaskMode = .full,
+        segmentationBackend: SubjectSegmentationBackend = .birefNetLite,
+        subjectBackdrop: Double = 0.84,
         colorDepth: ColorDepth = .tenBit,
         palette: ColorPalette = .cyberpunk,
         scalingMode: ScalingMode = .fill,
@@ -330,6 +350,8 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
         self.cellWidth = cellWidth.clamped(to: Self.cellWidthRange)
         self.colorMode = colorMode
         self.maskMode = maskMode
+        self.segmentationBackend = segmentationBackend
+        self.subjectBackdrop = subjectBackdrop.clamped(to: Self.subjectBackdropRange)
         self.colorDepth = colorDepth
         self.palette = palette
         self.scalingMode = scalingMode
@@ -357,6 +379,8 @@ public struct ASCIIVisualConfig: Equatable, Hashable, Codable, Sendable {
             cellWidth: try container.decodeIfPresent(Double.self, forKey: .cellWidth) ?? d.cellWidth,
             colorMode: try container.decodeIfPresent(ColorMode.self, forKey: .colorMode) ?? d.colorMode,
             maskMode: try container.decodeIfPresent(ASCIIMaskMode.self, forKey: .maskMode) ?? d.maskMode,
+            segmentationBackend: try container.decodeIfPresent(SubjectSegmentationBackend.self, forKey: .segmentationBackend) ?? d.segmentationBackend,
+            subjectBackdrop: try container.decodeIfPresent(Double.self, forKey: .subjectBackdrop) ?? d.subjectBackdrop,
             colorDepth: try container.decodeIfPresent(ColorDepth.self, forKey: .colorDepth) ?? d.colorDepth,
             palette: try container.decodeIfPresent(ColorPalette.self, forKey: .palette) ?? d.palette,
             scalingMode: try container.decodeIfPresent(ScalingMode.self, forKey: .scalingMode) ?? d.scalingMode,

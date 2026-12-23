@@ -28,11 +28,15 @@ public final class ASCIIRenderer {
         let metaGrid: MTLTexture
     }
 
-    private struct SourceMaskParams {
-        var sourceSlice: UInt32
-        var maskSlice: UInt32
-        var maskMode: UInt32
-        var hasMask: UInt32
+    public struct SourceMaskParams {
+        public var sourceSlice: UInt32
+        public var maskSlice0: UInt32
+        public var maskSlice1: UInt32
+        public var maskMode: UInt32
+        public var hasMask: UInt32
+        public var maskBlend: Float
+        public var subjectBackdrop: Float
+        public var reserved: Float
     }
 
     public let device: MTLDevice
@@ -261,6 +265,8 @@ public final class ASCIIRenderer {
         sourceDisplaySize: CGSize? = nil,
         maskTexture: MTLTexture? = nil,
         maskSliceIndex: Int = 0,
+        maskSliceIndex1: Int? = nil,
+        maskBlend: Float = 0,
         renderPassDescriptor: MTLRenderPassDescriptor,
         drawable: MTLDrawable?,
         viewportSize: CGSize,
@@ -322,23 +328,34 @@ public final class ASCIIRenderer {
             config: config
         )
         let clampedSourceSlice = UInt32(max(0, min(sliceIndex, max(0, sourceTexture.arrayLength - 1))))
-        let clampedMaskSlice: UInt32
+        let clampedMaskSlice0: UInt32
+        let clampedMaskSlice1: UInt32
         let boundMask: MTLTexture
         let hasMask: UInt32
+        let effectiveBlend: Float
         if let maskTexture, maskTexture.textureType == .type2DArray {
+            let maxMaskIdx = max(0, maskTexture.arrayLength - 1)
             boundMask = maskTexture
-            clampedMaskSlice = UInt32(max(0, min(maskSliceIndex, max(0, maskTexture.arrayLength - 1))))
+            clampedMaskSlice0 = UInt32(max(0, min(maskSliceIndex, maxMaskIdx)))
+            clampedMaskSlice1 = UInt32(max(0, min(maskSliceIndex1 ?? maskSliceIndex, maxMaskIdx)))
+            effectiveBlend = clampedMaskSlice0 == clampedMaskSlice1 ? 0 : min(1, max(0, maskBlend))
             hasMask = 1
         } else {
             boundMask = dummyMaskTexture
-            clampedMaskSlice = 0
+            clampedMaskSlice0 = 0
+            clampedMaskSlice1 = 0
+            effectiveBlend = 0
             hasMask = 0
         }
         var maskParams = SourceMaskParams(
             sourceSlice: clampedSourceSlice,
-            maskSlice: clampedMaskSlice,
+            maskSlice0: clampedMaskSlice0,
+            maskSlice1: clampedMaskSlice1,
             maskMode: config.maskMode.shaderCode,
-            hasMask: hasMask
+            hasMask: hasMask,
+            maskBlend: effectiveBlend,
+            subjectBackdrop: Float(config.subjectBackdrop),
+            reserved: 0
         )
 
         // Pass 1: Compute per-cell luminance, mask, glyph index, foreground color, and underlay.
@@ -379,6 +396,7 @@ public final class ASCIIRenderer {
         if variant == .nv12Array, let chromaTexture {
             renderEncoder.setFragmentTexture(chromaTexture, index: 4)
         }
+        renderEncoder.setFragmentTexture(boundMask, index: 5)
         renderEncoder.setFragmentSamplerState(sourceSampler, index: 0)
         renderEncoder.setFragmentSamplerState(glyphSampler, index: 1)
         renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<ASCIIUniforms>.stride, index: 0)
@@ -415,6 +433,8 @@ public final class ASCIIRenderer {
         sourceDisplaySize: CGSize? = nil,
         maskTexture: MTLTexture? = nil,
         maskSliceIndex: Int = 0,
+        maskSliceIndex1: Int? = nil,
+        maskBlend: Float = 0,
         outputSize: CGSize,
         backingScaleFactor: CGFloat = 1.0,
         pixelFormat: MTLPixelFormat? = nil,
@@ -457,6 +477,8 @@ public final class ASCIIRenderer {
             sourceDisplaySize: sourceDisplaySize,
             maskTexture: maskTexture,
             maskSliceIndex: maskSliceIndex,
+            maskSliceIndex1: maskSliceIndex1,
+            maskBlend: maskBlend,
             renderPassDescriptor: pass,
             drawable: nil,
             viewportSize: CGSize(width: width, height: height),

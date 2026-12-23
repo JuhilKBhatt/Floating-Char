@@ -21,9 +21,13 @@ struct ASCIIUniforms {
 
 struct SourceMaskParams {
     uint sourceSlice;
-    uint maskSlice;
+    uint maskSlice0;
+    uint maskSlice1;
     uint maskMode;          // 0=full, 1=subjectOnly, 2=backgroundOnly
     uint hasMask;           // 0 or 1
+    float maskBlend;        // 0.0...1.0 temporal interpolation
+    float subjectBackdrop;  // 0.0...1.0 per-pixel interior contrast backdrop
+    float reserved;
 };
 
 struct VertexOut {
@@ -212,6 +216,20 @@ static inline void writeCellFromSamples(
     cellMetaGrid.write(float4(underlay, clamp(cellMask, 0.02, 1.0)), gid);
 }
 
+static inline float sampleMaskAtUV(
+    texture2d_array<float, access::sample> maskArray,
+    sampler s,
+    float2 uv,
+    constant SourceMaskParams& params
+) {
+    float2 cUV = clamp(uv, 0.0, 1.0);
+    float m0 = maskArray.sample(s, cUV, params.maskSlice0).r;
+    float m = params.maskBlend > 0.001
+        ? mix(m0, maskArray.sample(s, cUV, params.maskSlice1).r, params.maskBlend)
+        : m0;
+    return (params.maskMode == 2u) ? (1.0 - m) : m;
+}
+
 static inline float sampleCellMask(
     texture2d_array<float, access::sample> maskArray,
     sampler s,
@@ -222,15 +240,16 @@ static inline float sampleCellMask(
     if (params.maskMode == 0u || params.hasMask == 0u) {
         return 1.0;
     }
-    float m0 = maskArray.sample(s, clamp(sourceUV + float2(-halfCellUV.x, -halfCellUV.y), 0.0, 1.0), params.maskSlice).r;
-    float m1 = maskArray.sample(s, clamp(sourceUV + float2( halfCellUV.x, -halfCellUV.y), 0.0, 1.0), params.maskSlice).r;
-    float m2 = maskArray.sample(s, clamp(sourceUV + float2(-halfCellUV.x,  halfCellUV.y), 0.0, 1.0), params.maskSlice).r;
-    float m3 = maskArray.sample(s, clamp(sourceUV + float2( halfCellUV.x,  halfCellUV.y), 0.0, 1.0), params.maskSlice).r;
-    float rawMask = 0.25 * (m0 + m1 + m2 + m3);
-    if (params.maskMode == 2u) {
-        rawMask = 1.0 - rawMask;
-    }
-    return smoothstep(0.18, 0.55, rawMask);
+    // Check center and all 4 full cell corners (halfCellUV is 0.25 * cellSize) so thin
+    // diagonal wings, feathers, and swords always emit valid glyph data in Pass 1.
+    float2 corner = halfCellUV * 2.0;
+    float mCenter = sampleMaskAtUV(maskArray, s, sourceUV, params);
+    float m0 = sampleMaskAtUV(maskArray, s, sourceUV + float2(-corner.x, -corner.y), params);
+    float m1 = sampleMaskAtUV(maskArray, s, sourceUV + float2( corner.x, -corner.y), params);
+    float m2 = sampleMaskAtUV(maskArray, s, sourceUV + float2(-corner.x,  corner.y), params);
+    float m3 = sampleMaskAtUV(maskArray, s, sourceUV + float2( corner.x,  corner.y), params);
+    float peakMask = max(mCenter, max(max(m0, m1), max(m2, m3)));
+    return peakMask <= 0.01 ? 0.0 : 1.0;
 }
 
 static inline bool cellSourceBounds(
@@ -420,6 +439,45 @@ static inline float4 applyPerPixelTint(
     return float4(float3(mix(underlay, foreground, glyphAlpha)), 1.0);
 }
 
+static inline float4 compositeMaskedFragment(
+    half3 rawBg,
+    half3 cellRGB,
+    half3 metaRGB,
+    half glyphAlpha,
+    float2 pixelSourceUV,
+    texture2d_array<half, access::sample> maskArray,
+    sampler sourceSampler,
+    constant ASCIIUniforms& uniforms,
+    constant SourceMaskParams& params
+) {
+    half m0 = maskArray.sample(sourceSampler, pixelSourceUV, params.maskSlice0).r;
+    half m1 = params.maskBlend > 0.001f
+        ? maskArray.sample(sourceSampler, pixelSourceUV, params.maskSlice1).r
+        : m0;
+    half rawAlpha = mix(m0, m1, half(params.maskBlend));
+    if (params.maskMode == 2u) {
+        rawAlpha = 1.0h - rawAlpha;
+    }
+    half pixelMask = smoothstep(0.08h, 0.88h, rawAlpha);
+    if (pixelMask <= 0.004h) {
+        return float4(float3(rawBg), 1.0);
+    }
+
+    half backdrop = clamp(half(params.subjectBackdrop), 0.0h, 1.0h);
+    half3 interiorBg = (uniforms.colorMode == 2u)
+        ? (rawBg * (1.0h - 0.68h * backdrop))
+        : mix(rawBg, metaRGB, backdrop);
+    half3 cellBg = mix(rawBg, interiorBg, pixelMask);
+    half effectiveAlpha = glyphAlpha * pixelMask;
+    if (effectiveAlpha <= 0.004h) {
+        return float4(float3(cellBg), 1.0);
+    }
+    if (uniforms.perPixelColor == 1u && uniforms.colorMode == 2u) {
+        return applyPerPixelTint(cellRGB, cellBg, effectiveAlpha, rawBg, uniforms);
+    }
+    return float4(float3(mix(cellBg, cellRGB, effectiveAlpha)), 1.0);
+}
+
 // Pass 2A: Standard 2D texture fragment composite.
 fragment float4 asciiFragment(
     VertexOut in [[stage_in]],
@@ -427,6 +485,7 @@ fragment float4 asciiFragment(
     texture2d_array<half, access::sample> glyphAtlas [[texture(1)]],
     texture2d<half, access::read> cellColorGrid [[texture(2)]],
     texture2d<half, access::read> cellMetaGrid [[texture(3)]],
+    texture2d_array<half, access::sample> maskArray [[texture(5)]],
     constant ASCIIUniforms& uniforms [[buffer(0)]],
     constant SourceMaskParams& params [[buffer(1)]],
     sampler sourceSampler [[sampler(0)]],
@@ -454,14 +513,7 @@ fragment float4 asciiFragment(
 
     if (params.maskMode != 0u && params.hasMask != 0u) {
         half3 rawBg = sourceTexture.sample(sourceSampler, pixelSourceUV).rgb;
-        half cellMask = meta.a;
-        half3 cellBg = mix(rawBg, meta.rgb, cellMask * 0.84h);
-        half effectiveAlpha = glyphAlpha * smoothstep(0.04h, 0.32h, cellMask);
-        if (effectiveAlpha <= 0.004h) { return float4(float3(cellBg), 1.0); }
-        if (uniforms.perPixelColor == 1u && uniforms.colorMode == 2u) {
-            return applyPerPixelTint(cellColor.rgb, cellBg, effectiveAlpha, rawBg, uniforms);
-        }
-        return float4(float3(mix(cellBg, cellColor.rgb, effectiveAlpha)), 1.0);
+        return compositeMaskedFragment(rawBg, cellColor.rgb, meta.rgb, glyphAlpha, pixelSourceUV, maskArray, sourceSampler, uniforms, params);
     }
 
     if (glyphAlpha <= 0.004h) { return float4(float3(meta.rgb), 1.0); }
@@ -480,6 +532,7 @@ fragment float4 asciiFragmentNV12(
     texture2d<half, access::read> cellColorGrid [[texture(2)]],
     texture2d<half, access::read> cellMetaGrid [[texture(3)]],
     texture2d_array<half, access::sample> sourceCbCr [[texture(4)]],
+    texture2d_array<half, access::sample> maskArray [[texture(5)]],
     constant ASCIIUniforms& uniforms [[buffer(0)]],
     constant SourceMaskParams& params [[buffer(1)]],
     sampler sourceSampler [[sampler(0)]],
@@ -507,14 +560,7 @@ fragment float4 asciiFragmentNV12(
 
     if (params.maskMode != 0u && params.hasMask != 0u) {
         half3 rawBg = sampleNV12Half(sourceY, sourceCbCr, sourceSampler, pixelSourceUV, sliceIndex);
-        half cellMask = meta.a;
-        half3 cellBg = mix(rawBg, meta.rgb, cellMask * 0.84h);
-        half effectiveAlpha = glyphAlpha * smoothstep(0.04h, 0.32h, cellMask);
-        if (effectiveAlpha <= 0.004h) { return float4(float3(cellBg), 1.0); }
-        if (uniforms.perPixelColor == 1u && uniforms.colorMode == 2u) {
-            return applyPerPixelTint(cellColor.rgb, cellBg, effectiveAlpha, rawBg, uniforms);
-        }
-        return float4(float3(mix(cellBg, cellColor.rgb, effectiveAlpha)), 1.0);
+        return compositeMaskedFragment(rawBg, cellColor.rgb, meta.rgb, glyphAlpha, pixelSourceUV, maskArray, sourceSampler, uniforms, params);
     }
 
     if (glyphAlpha <= 0.004h) { return float4(float3(meta.rgb), 1.0); }
@@ -532,6 +578,7 @@ fragment float4 asciiFragmentArray(
     texture2d_array<half, access::sample> glyphAtlas [[texture(1)]],
     texture2d<half, access::read> cellColorGrid [[texture(2)]],
     texture2d<half, access::read> cellMetaGrid [[texture(3)]],
+    texture2d_array<half, access::sample> maskArray [[texture(5)]],
     constant ASCIIUniforms& uniforms [[buffer(0)]],
     constant SourceMaskParams& params [[buffer(1)]],
     sampler sourceSampler [[sampler(0)]],
@@ -559,14 +606,7 @@ fragment float4 asciiFragmentArray(
 
     if (params.maskMode != 0u && params.hasMask != 0u) {
         half3 rawBg = sourceArray.sample(sourceSampler, pixelSourceUV, sliceIndex).rgb;
-        half cellMask = meta.a;
-        half3 cellBg = mix(rawBg, meta.rgb, cellMask * 0.84h);
-        half effectiveAlpha = glyphAlpha * smoothstep(0.04h, 0.32h, cellMask);
-        if (effectiveAlpha <= 0.004h) { return float4(float3(cellBg), 1.0); }
-        if (uniforms.perPixelColor == 1u && uniforms.colorMode == 2u) {
-            return applyPerPixelTint(cellColor.rgb, cellBg, effectiveAlpha, rawBg, uniforms);
-        }
-        return float4(float3(mix(cellBg, cellColor.rgb, effectiveAlpha)), 1.0);
+        return compositeMaskedFragment(rawBg, cellColor.rgb, meta.rgb, glyphAlpha, pixelSourceUV, maskArray, sourceSampler, uniforms, params);
     }
 
     if (glyphAlpha <= 0.004h) { return float4(float3(meta.rgb), 1.0); }

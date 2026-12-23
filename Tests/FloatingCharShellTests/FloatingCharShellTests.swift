@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import FloatingCharCore
+import FloatingCharMedia
 import FloatingCharRenderer
 import Foundation
 import ImageIO
@@ -712,7 +713,21 @@ struct FloatingCharShellTests {
         CGImageDestinationAddImage(dest, img, nil)
         #expect(CGImageDestinationFinalize(dest))
 
-        let coordinator = WallpaperCoordinator(settingsStore: AppSettingsStore(defaults: defaults), attachDesktopWindows: false)
+        let tempModelsDir = FileManager.default.temporaryDirectory.appendingPathComponent("fc-empty-models-\(UUID().uuidString)")
+        let tempCacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("fc-empty-cache-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: tempModelsDir)
+            try? FileManager.default.removeItem(at: tempCacheDir)
+        }
+
+        let coordinator = WallpaperCoordinator(
+            settingsStore: AppSettingsStore(defaults: defaults),
+            attachDesktopWindows: false,
+            allowModelAutoDownload: false,
+            modelManager: BiRefNetModelManager(modelsDirectory: tempModelsDir),
+            matteDiskCache: MatteDiskCache(cacheDirectory: tempCacheDir)
+        )
+        coordinator.config.segmentationBackend = .appleVision
         await coordinator.loadMedia(from: tempPNG, persistSelection: false)
         let initialDraws = coordinator.drawCount
 
@@ -723,6 +738,42 @@ struct FloatingCharShellTests {
         #expect(coordinator.isAnalyzingSubject == false)
         #expect(coordinator.drawCount > initialDraws)
         #expect(coordinator.hasActivePlaybackTimer == false)
+        coordinator.shutdown()
+    }
+
+    @Test("WallpaperCoordinator releases duplicate video RAM bank when switching to Subject Only mode")
+    @MainActor
+    func coordinatorReleasesVideoRAMBankInMaskedMode() async throws {
+        let suiteName = "FloatingCharMaskRAM-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempCacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("fc-matte-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempCacheDir) }
+
+        let fixturesURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/Dreamy #pitstop.mov")
+        guard FileManager.default.fileExists(atPath: fixturesURL.path) else { return }
+
+        let coordinator = WallpaperCoordinator(
+            settingsStore: AppSettingsStore(defaults: defaults),
+            attachDesktopWindows: false,
+            allowModelAutoDownload: false,
+            matteDiskCache: MatteDiskCache(cacheDirectory: tempCacheDir)
+        )
+        coordinator.config.ramCacheBudgetMB = 24
+        coordinator.config.maskMode = .full
+        await coordinator.loadMedia(from: fixturesURL, persistSelection: false)
+        await coordinator.waitForRAMEncodesForTesting()
+        #expect(coordinator.primaryHasRAMBankForTesting == true)
+
+        coordinator.config.segmentationBackend = .appleVision
+        coordinator.config.maskMode = .subjectOnly
+        #expect(coordinator.primaryHasRAMBankForTesting == false)
+        await coordinator.waitForSubjectMasksForTesting()
+        #expect(coordinator.isAnalyzingSubject == false)
         coordinator.shutdown()
     }
 }

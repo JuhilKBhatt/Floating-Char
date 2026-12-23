@@ -39,7 +39,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "FloatingCharApp",
-            dependencies: ["FloatingCharShell"]
+            dependencies: ["FloatingCharMedia", "FloatingCharShell"]
         ),
         .testTarget(
             name: "FloatingCharCoreTests",
@@ -55,7 +55,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FloatingCharShellTests",
-            dependencies: ["FloatingCharCore", "FloatingCharRenderer", "FloatingCharShell"]
+            dependencies: ["FloatingCharCore", "FloatingCharMedia", "FloatingCharRenderer", "FloatingCharShell"]
         )
     ]
 )

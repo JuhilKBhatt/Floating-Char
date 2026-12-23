@@ -67,16 +67,16 @@ public final class AppSettingsStore {
             return
         }
 
+        // Always retain plain path fallback so switching between signed .app and unsigned `swift run` works.
+        defaults.set(url.path, forKey: Self.pathFallbackKey)
         if let bookmark = try? url.bookmarkData(
             options: [.withSecurityScope],
             includingResourceValuesForKeys: nil,
             relativeTo: nil
         ) {
             defaults.set(bookmark, forKey: Self.bookmarkKey)
-            defaults.removeObject(forKey: Self.pathFallbackKey)
         } else {
             defaults.removeObject(forKey: Self.bookmarkKey)
-            defaults.set(url.path, forKey: Self.pathFallbackKey)
         }
     }
 
@@ -110,16 +110,16 @@ public final class AppSettingsStore {
             return
         }
 
+        // Always retain plain path fallback so switching between signed .app and unsigned `swift run` works.
+        paths[uuid] = url.path
         if let bookmark = try? url.bookmarkData(
             options: [.withSecurityScope],
             includingResourceValuesForKeys: nil,
             relativeTo: nil
         ) {
             bookmarks[uuid] = bookmark
-            paths.removeValue(forKey: uuid)
         } else {
             bookmarks.removeValue(forKey: uuid)
-            paths[uuid] = url.path
         }
 
         defaults.set(bookmarks, forKey: Self.perDisplayBookmarksKey)
@@ -171,17 +171,29 @@ public final class AppSettingsStore {
 
     private func resolveBookmark(_ data: Data, onStale: (URL) -> Void) -> URL? {
         var isStale = false
-        guard let resolved = try? URL(
+        if let resolved = try? URL(
             resolvingBookmarkData: data,
             options: [.withSecurityScope],
             relativeTo: nil,
             bookmarkDataIsStale: &isStale
-        ) else {
-            return nil
+        ) {
+            if isStale {
+                onStale(resolved)
+            }
+            return resolved
         }
-        if isStale {
-            onStale(resolved)
+        isStale = false
+        if let resolved = try? URL(
+            resolvingBookmarkData: data,
+            options: [],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) {
+            if isStale {
+                onStale(resolved)
+            }
+            return resolved
         }
-        return resolved
+        return nil
     }
 }

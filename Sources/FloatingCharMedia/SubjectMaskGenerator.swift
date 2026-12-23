@@ -240,8 +240,10 @@ public enum SubjectMaskGenerator {
 
         if let diskCache,
            let cached = diskCache.load(mediaURL: url, backend: effectiveBackend, width: dim, height: dim, sampleFPS: 1.0) {
+            FCLog.info("Mask", "Photo matte cache HIT (\(dim)x\(dim), \(effectiveBackend.rawValue)): \(url.lastPathComponent)")
             return try makeSingleSliceMaskTexture(bytes: [UInt8](cached.rawBytes), width: dim, height: dim, device: device)
         }
+        FCLog.info("Mask", "Photo matte cache MISS (\(dim)x\(dim), \(effectiveBackend.rawValue)): \(url.lastPathComponent)")
 
         let cgImage: CGImage = try autoreleasepool {
             let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
@@ -609,6 +611,7 @@ public enum SubjectMaskGenerator {
 
         if let diskCache,
            let cached = diskCache.load(mediaURL: url, backend: effectiveBackend, width: dim, height: dim, sampleFPS: effectiveSampleFPS) {
+            FCLog.info("Mask", "Video matte cache HIT (\(cached.sliceCount)f \(dim)x\(dim), \(effectiveBackend.rawValue)): \(url.lastPathComponent)")
             onProgress?(1.0)
             return try makeMaskBank(
                 from: cached.rawBytes,
@@ -619,6 +622,7 @@ public enum SubjectMaskGenerator {
                 device: device
             )
         }
+        FCLog.info("Mask", "Video matte cache MISS (\(dim)x\(dim) @ \(String(format: "%.1f", effectiveSampleFPS))fps, \(effectiveBackend.rawValue)): \(url.lastPathComponent)")
 
         if useBiRefNet,
            let modelURL = compiledModelURL,

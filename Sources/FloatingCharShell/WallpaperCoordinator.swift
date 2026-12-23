@@ -394,6 +394,12 @@ public final class WallpaperCoordinator: ObservableObject {
 
         let createdRenderer = try? ASCIIRenderer()
         self.renderer = createdRenderer
+        if let createdRenderer {
+            FCLog.info("Init", "Metal renderer ready on GPU '\(createdRenderer.device.name)'")
+        } else {
+            FCLog.error("Init", "Failed to initialize ASCIIRenderer (Metal device or shader missing)")
+        }
+        FCLog.info("Init", "Loaded config: maskMode=\(loadedConfig.maskMode.rawValue) backend=\(loadedConfig.segmentationBackend.rawValue) ramBudget=\(loadedConfig.ramCacheBudgetMB)MB maxFPS=\(Int(loadedConfig.maxFPS)) colorDepth=\(loadedConfig.colorDepth.rawValue)")
         if attachDesktopWindows, let createdRenderer {
             let controller = DesktopWindowController(renderer: createdRenderer, selectionConfig: loadedSelection)
             self.windowController = controller
@@ -466,12 +472,15 @@ public final class WallpaperCoordinator: ObservableObject {
         refreshMatteCacheStatus()
 
         if let saved = settingsStore.loadMediaURL() {
+            FCLog.info("Startup", "Restoring saved wallpaper: \(saved.url.path) (securityScoped=\(saved.isSecurityScoped))")
             if saved.isSecurityScoped, saved.url.startAccessingSecurityScopedResource() {
                 primarySession.scopedURL = saved.url
             }
             Task { [weak self] in
                 await self?.loadMedia(from: saved.url, persistSelection: false)
             }
+        } else {
+            FCLog.info("Startup", "No saved wallpaper found")
         }
 
         let perDisplaySaved = settingsStore.loadPerDisplayMediaURLs()
@@ -712,9 +721,11 @@ public final class WallpaperCoordinator: ObservableObject {
     }
 
     private func presentMediaPanel(onSelect: @escaping (URL) -> Void) {
+        FCLog.info("Picker", "Opening NSOpenPanel for wallpaper media selection")
         NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.title = "Choose Wallpaper Media"
+        panel.level = .modalPanel
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -723,7 +734,11 @@ public final class WallpaperCoordinator: ObservableObject {
             panel.directoryURL = dir
         }
         panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
+            guard response == .OK, let url = panel.url else {
+                FCLog.info("Picker", "NSOpenPanel dismissed (response=\(response.rawValue))")
+                return
+            }
+            FCLog.info("Picker", "User selected media: \(url.path)")
             onSelect(url)
         }
     }
@@ -753,12 +768,15 @@ public final class WallpaperCoordinator: ObservableObject {
 
     public func loadMedia(from url: URL, persistSelection: Bool = true) async {
         guard let device = renderer?.device else {
-            lastErrorMessage = RendererError.metalDeviceUnavailable.localizedDescription
+            let msg = RendererError.metalDeviceUnavailable.localizedDescription
+            FCLog.error("Media", "loadMedia aborted — \(msg)")
+            lastErrorMessage = msg
             return
         }
 
         primaryLoadGeneration &+= 1
         let generation = primaryLoadGeneration
+        FCLog.info("Media", "loadMedia[gen=\(generation)] start: \(url.path) (persist=\(persistSelection))")
         isLoadingMedia = true
         lastErrorMessage = nil
 
@@ -769,7 +787,10 @@ public final class WallpaperCoordinator: ObservableObject {
                 device: device,
                 isStillValid: { [weak self] in self?.primaryLoadGeneration == generation }
             )
-            guard primaryLoadGeneration == generation else { return }
+            guard primaryLoadGeneration == generation else {
+                FCLog.info("Media", "loadMedia[gen=\(generation)] superseded before completion")
+                return
+            }
 
             currentMediaURL = primarySession.url
             currentMediaKind = primarySession.kind
@@ -779,10 +800,12 @@ public final class WallpaperCoordinator: ObservableObject {
             updateGovernorMediaKind()
             syncPlaybackState()
             redrawCurrentFrameNow(allDisplays: true)
+            FCLog.info("Media", "loadMedia[gen=\(generation)] ready: kind=\(primarySession.kind?.rawValue ?? "nil") detail='\(primarySession.detailText)' drawCount=\(drawCount)")
             scheduleLockScreenSync()
             ensureSubjectMasksIfNeeded()
         } catch {
             guard primaryLoadGeneration == generation else { return }
+            FCLog.error("Media", "loadMedia[gen=\(generation)] FAILED: \(error.localizedDescription)")
             isLoadingMedia = false
             lastErrorMessage = error.localizedDescription
             primarySession.release()
@@ -1007,6 +1030,7 @@ public final class WallpaperCoordinator: ObservableObject {
             await MainActor.run { [weak self, weak session] in
                 guard let self, let session else { return }
                 if cancelFlag.get() || !isStillValid() {
+                    FCLog.info("RAM", "GIF RAM pre-encode cancelled for \(url.lastPathComponent)")
                     return
                 }
                 session.isEncodingToRAM = false
@@ -1026,6 +1050,7 @@ public final class WallpaperCoordinator: ObservableObject {
                         bank.frameCount,
                         bank.memoryMB
                     )
+                    FCLog.info("RAM", "GIF RAM bank ready: \(session.detailText)")
                     if session === self.primarySession {
                         self.mediaDetailText = session.detailText
                     } else {
@@ -1077,6 +1102,7 @@ public final class WallpaperCoordinator: ObservableObject {
             await MainActor.run { [weak self, weak session] in
                 guard let self, let session else { return }
                 if cancelFlag.get() || !isStillValid() {
+                    FCLog.info("RAM", "Video RAM pre-encode cancelled for \(url.lastPathComponent)")
                     return
                 }
                 session.isEncodingToRAM = false
@@ -1101,6 +1127,7 @@ public final class WallpaperCoordinator: ObservableObject {
                         bank.nativeFPS,
                         bank.memoryMB
                     )
+                    FCLog.info("RAM", "Video RAM bank ready: \(session.detailText)")
                     if session === self.primarySession {
                         self.mediaDetailText = session.detailText
                     } else {
@@ -1320,18 +1347,22 @@ public final class WallpaperCoordinator: ObservableObject {
     private func resolveMaskBackendAndModelURL() async -> (backend: SubjectSegmentationBackend, modelURL: URL?) {
         let requested = config.segmentationBackend
         guard requested == .birefNetLite else {
+            FCLog.info("Mask", "Selected backend: Apple Vision (built-in)")
             return (.appleVision, nil)
         }
         if let existing = await modelManager.compiledModelURL() {
+            FCLog.info("Mask", "Selected backend: BiRefNet-Lite (\(existing.path))")
             return (.birefNetLite, existing)
         }
         guard allowModelAutoDownload else {
+            FCLog.info("Mask", "BiRefNet-Lite not installed and auto-download disabled — using Apple Vision fallback")
             return (.appleVision, nil)
         }
 
         isDownloadingAIModel = true
         aiModelDownloadProgress = 0
         subjectStatusLabel = "Downloading AI Model…"
+        FCLog.info("Mask", "Downloading BiRefNet-Lite model...")
         do {
             let installed = try await modelManager.ensureInstalled(onProgress: { [weak self] progress in
                 Task { @MainActor [weak self] in
@@ -1342,11 +1373,13 @@ public final class WallpaperCoordinator: ObservableObject {
             aiModelDownloadProgress = 1.0
             subjectStatusLabel = ""
             refreshAIModelStatus()
+            FCLog.info("Mask", "BiRefNet-Lite ready at \(installed.path)")
             return (.birefNetLite, installed)
         } catch {
             isDownloadingAIModel = false
             aiModelDownloadProgress = 0
             subjectStatusLabel = "Using Vision fallback"
+            FCLog.warn("Mask", "BiRefNet-Lite download failed (\(error.localizedDescription)) — falling back to Vision")
             return (.appleVision, nil)
         }
     }
@@ -1550,8 +1583,13 @@ public final class WallpaperCoordinator: ObservableObject {
     }
 
     private func syncPlaybackState() {
+        let oldDecision = decision
         let newDecision = governor.decision
         decision = newDecision
+        if newDecision != oldDecision {
+            let reasons = newDecision.pauseReasons.map(\.displayLabel).joined(separator: ",")
+            FCLog.info("Governor", "shouldAnimate=\(newDecision.shouldAnimate) effectiveFPS=\(Int(newDecision.effectiveFPS)) pauseReasons=[\(reasons)]")
+        }
 
         let shouldPollOcclusion = newDecision.shouldAnimate || newDecision.pauseReasons.contains(.allDisplaysOccluded)
         systemMonitor.setOcclusionPollingActive(shouldPollOcclusion)

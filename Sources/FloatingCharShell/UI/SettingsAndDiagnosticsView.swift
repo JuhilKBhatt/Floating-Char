@@ -170,7 +170,7 @@ struct SettingsAndDiagnosticsView: View {
                     .disabled(coordinator.matteCacheSizeMB < 0.05)
                 }
 
-                Text("BiRefNet-Lite runs only once when selecting a wallpaper, caches the compressed alpha matte on disk, and unloads completely afterward for 0% runtime AI overhead.")
+                Text("BiRefNet-Lite (1024px) for Photos · U²-Net (Every-Frame ANE) for Videos & GIFs. Extracted mattes cache on disk and workers exit immediately for 0 MB idle AI RAM.")
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)

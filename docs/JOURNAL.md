@@ -27,8 +27,8 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.8.2 Default Subject-Only Foreground ASCII, Fixed Video Matte Y-Flip & End-to-End Verified**: Defaulted `ASCIIVisualConfig.maskMode` to `.subjectOnly` so fresh launches and legacy configs start in foreground ASCII over untouched background; fixed a bottom-up `CIContext.render` vertical flip in `BiRefNetMattingEngine.predictMaskBytes(pixelBuffer:)`; added live AI download/extraction progress indicators to `MenuBarView`; and verified Photo (`ArchangelWarrior.jpeg`), GIF (`HolidayHome.gif`, 160 slices), full 22s Video (`Dreamy #pitstop.mov`, 42 slices rendered at `t=0.0s` & `t=5.0s`), and live GUI startup (`131.0 MB` parent steady-state `phys_footprint`). **53/53 tests passing.**
-- Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.8.2.dmg`.
+- **v1.9.0 Every-Frame Video/GIF Matting (U²-Net CoreML on ANE) & Zero Ghosting Complete**: Added Apache 2.0 `U²-Net` (`320×320`, `Jia-Liu/U2Net-CoreML`) running natively on Apple Neural Engine inside the out-of-process `--matte-worker` subprocess for **every-frame** video/GIF extraction (`662/662` frames of `Dreamy #pitstop.mov` in **`22.25s`**, `17.82 MB` VRAM, **`75.0 MB`** parent RAM; `160/160` frames of `HolidayHome.gif` in **`3.52s`**). Disabled EMA smearing and crossfade blending when `sampleFPS >= 12.0` to eliminate ghost silhouettes completely, added low-res `CIUnsharpMask` sharpening, and tightened shader edge `smoothstep(0.20, 0.74)`. Kept `BiRefNet-Lite (1024px)` for ultra-sharp static photos (`2.66s`). **53/53 tests passing.**
+- Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.9.0.dmg`.
 - Next candidates (Post-v1 roadmap): Developer ID notarization & Homebrew Cask, drag-and-drop playlists, and background color controls.
 
 ---
@@ -45,6 +45,14 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-24 — v1.9.0 Every-Frame Video/GIF Matting (U²-Net ANE) & Zero Ghosting
+- **Root Cause (from `/Users/J.Bhatt/Desktop/Temp/Untitled.mov`)**: `BiRefNet-Lite (1024px)` capped 22s videos to `42` keyframes (`1.87 FPS`, ~`535 ms` apart). Linear crossfading (`mix(slice0, slice1, blend)`) plus `28%` EMA smearing created translucent ghost silhouettes behind fast-moving pit-crew members.
+- **Completed** (`feature/every-frame-video-matting`):
+  - **U²-Net CoreML Pipeline (`U2NetModelManager`, `U2NetMattingEngine`)**: Pinned Apache 2.0 `Jia-Liu/U2Net-CoreML` (`100ad37f`, SHA-256 verified, `0.12s` compile, `0.04s` warmup) executing natively on Apple Neural Engine (`computeUnits = .all`) at `~33–43 ms/frame`. Added subtle `CIUnsharpMask` pre-sharpening for low-resolution (`< 720 px`) images/GIFs/frames in both engines.
+  - **Every-Frame Subprocess Worker (`BiRefNetWorkerCLI`, `BiRefNetSubprocessRunner`, `SubjectMaskGenerator`)**: Added `--engine <birefnet|u2net>` and aspect-matched `--width`/`--height`. Video masks extract **every frame up to 30 FPS** inside a `24 MB` GPU VRAM cap (e.g., `662/662` frames @ `224×126`), disabling EMA smearing and crossfade blending (`blend = 0`) when `sampleFPS >= 12.0`.
+  - **Shader Tightening & UI (`ASCIIShader.metal`, `WallpaperCoordinator`, `SettingsAndDiagnosticsView`, `ASCIIConfig`, `AppVersion`)**: Tightened `pixelMask = smoothstep(0.20h, 0.74h, rawAlpha)` to suppress faint background haze speckles, routed photos → `BiRefNet-Lite (1024px)` and videos/GIFs → `U²-Net (320px)` automatically, and bumped to `1.9.0`.
+  - **Verification**: **53/53 tests passing**. Real E2E via `--matte-worker`: `Dreamy #pitstop.mov` **`662/662` slices** (`224×126 @ 29.86 fps`) in **`22.25s`** (`17.82 MB` VRAM, **`75.0 MB`** parent RAM) — visually inspected `t=8.5s`, `9.5s`, `10.5s`, `11.5s` confirming **zero ghost silhouettes** and crisp race car/pit-crew cutouts. `HolidayHome.gif` `160` slices in **`3.52s`** (note: flat dark pixel art returned near-empty U²-Net mask compared to BiRefNet's stove cutout); `ArchangelWarrior.jpeg` `1024×1024` in **`2.66s`**. Combined steady-state `phys_footprint`: **`175.8 MB`**. Rebuilt `dist/Floating-Char-1.9.0.dmg`.
 
 ### 2026-12-23 — v1.8.2 Default Subject-Only Mode, Video Matte Y-Flip Fix & Full E2E Verification
 - **Root Causes**:

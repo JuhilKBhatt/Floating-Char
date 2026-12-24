@@ -105,6 +105,7 @@ public final class BiRefNetMattingEngine {
         targetWidth: Int,
         targetHeight: Int
     ) throws -> [UInt8] {
+        let preparedImage = U2NetMattingEngine.enhanceIfLowRes(cgImage, ciContext: ciContext)
         let dim = Self.inputDimension
         let bytesPerRow = dim * 4
         let bitmapInfo = CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
@@ -123,7 +124,7 @@ public final class BiRefNetMattingEngine {
                 return false
             }
             ctx.interpolationQuality = .high
-            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: dim, height: dim))
+            ctx.draw(preparedImage, in: CGRect(x: 0, y: 0, width: dim, height: dim))
             return true
         }
         guard drew else {

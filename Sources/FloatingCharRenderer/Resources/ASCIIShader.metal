@@ -458,7 +458,7 @@ static inline float4 compositeMaskedFragment(
     if (params.maskMode == 2u) {
         rawAlpha = 1.0h - rawAlpha;
     }
-    half pixelMask = smoothstep(0.08h, 0.88h, rawAlpha);
+    half pixelMask = smoothstep(0.20h, 0.74h, rawAlpha);
     if (pixelMask <= 0.004h) {
         return float4(float3(rawBg), 1.0);
     }

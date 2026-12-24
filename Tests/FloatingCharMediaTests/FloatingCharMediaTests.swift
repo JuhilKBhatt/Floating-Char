@@ -362,6 +362,13 @@ struct FloatingCharMediaTests {
         #expect(wrap.slice0 == 2)
         #expect(wrap.slice1 == 0)
         #expect(abs(wrap.blend - 0.75) < 0.001)
+
+        // High-FPS every-frame banks (>= 12 FPS) must use exact nearest slice with blend == 0 (zero ghosting).
+        let fastBank = SubjectMaskBank(textureArray: tex, frameCount: 3, sampleFPS: 30.0, memoryBytes: 48)
+        let exact = fastBank.interpolatedSlices(forTime: 0.04) // 1.2 -> slice 1, blend 0
+        #expect(exact.slice0 == 1)
+        #expect(exact.slice1 == 1)
+        #expect(exact.blend == 0)
     }
 
     @Test("BiRefNetWorkerCLI validates arguments cleanly and makeMaskBank uploads cached slices")
@@ -374,15 +381,19 @@ struct FloatingCharMediaTests {
             "FloatingCharApp",
             "--matte-worker",
             "--kind", "video",
+            "--engine", "u2net",
             "--input", "/tmp/in.mp4",
-            "--model", "/tmp/model.mlmodelc",
-            "--dim", "256",
-            "--sample-fps", "3.5",
+            "--model", "/tmp/u2net.mlmodelc",
+            "--width", "224",
+            "--height", "126",
+            "--sample-fps", "30.0",
             "--out", "/tmp/out.bin"
         ]))
         #expect(parsed.kind == .video)
-        #expect(parsed.dimension == 256)
-        #expect(parsed.sampleFPS == 3.5)
+        #expect(parsed.engine == .u2net)
+        #expect(parsed.width == 224)
+        #expect(parsed.height == 126)
+        #expect(parsed.sampleFPS == 30.0)
 
         let device = try #require(MTLCreateSystemDefaultDevice())
         let bytes = Data(repeating: 200, count: 16 * 16 * 3)

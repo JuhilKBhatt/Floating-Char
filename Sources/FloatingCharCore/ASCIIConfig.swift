@@ -75,7 +75,7 @@ public enum SubjectSegmentationBackend: String, CaseIterable, Equatable, Hashabl
 
     public var displayName: String {
         switch self {
-        case .birefNetLite: "BiRefNet-Lite AI (MIT)"
+        case .birefNetLite: "Auto AI (BiRefNet + U²-Net)"
         case .appleVision: "Apple Vision (Built-in)"
         }
     }

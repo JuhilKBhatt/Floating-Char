@@ -47,6 +47,13 @@ public final class SubjectMaskBank: @unchecked Sendable {
     @inline(__always)
     public func interpolatedSlices(forTime seconds: Double) -> (slice0: Int, slice1: Int, blend: Float) {
         guard frameCount > 1, seconds.isFinite, seconds >= 0 else { return (0, 0, 0) }
+        // High-FPS every-frame matte banks (>= 12 FPS) use exact nearest frame lookup
+        // with blend = 0 to eliminate double-exposure ghost silhouettes completely.
+        if sampleFPS >= 12.0 {
+            let nearest = Int((seconds * sampleFPS).rounded())
+            let s = max(0, nearest) % frameCount
+            return (s, s, 0)
+        }
         let exact = seconds * sampleFPS
         let base = Int(floor(exact))
         let frac = Float(exact - floor(exact))
@@ -308,6 +315,7 @@ public enum SubjectMaskGenerator {
         }
         let useBiRefNet = (backend == .birefNetLite && compiledModelURL != nil)
         let dim = max(16, dimension ?? (useBiRefNet ? 512 : 256))
+        let workerEngine: BiRefNetWorkerCLI.Engine = (compiledModelURL?.lastPathComponent.lowercased().contains("u2net") == true) ? .u2net : .birefnet
 
         if useBiRefNet,
            let modelURL = compiledModelURL,
@@ -315,9 +323,11 @@ public enum SubjectMaskGenerator {
            let workerBytes = try? await BiRefNetSubprocessRunner.runSingleFrame(
             workerURL: workerURL,
             kind: .videoInit,
+            engine: workerEngine,
             inputURL: url,
             modelURL: modelURL,
-            dimension: dim
+            width: dim,
+            height: dim
            ) {
             return try makeSingleSliceMaskTexture(bytes: workerBytes, width: dim, height: dim, device: device)
         }
@@ -357,12 +367,34 @@ public enum SubjectMaskGenerator {
             throw MediaError.metalAllocationFailed
         }
 
-        let useBiRefNet = (backend == .birefNetLite && compiledModelURL != nil)
-        let effectiveBackend: SubjectSegmentationBackend = useBiRefNet ? .birefNetLite : .appleVision
-        let dim = max(16, dimension ?? (useBiRefNet ? 256 : 160))
+        let useAI = (backend == .birefNetLite && compiledModelURL != nil)
+        let isU2Net = useAI && (compiledModelURL?.lastPathComponent.lowercased().contains("u2net") == true)
+        let workerEngine: BiRefNetWorkerCLI.Engine = isU2Net ? .u2net : .birefnet
+        let effectiveBackend: SubjectSegmentationBackend = useAI ? .birefNetLite : .appleVision
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+            throw MediaError.corruptMedia(url.lastPathComponent)
+        }
+        let totalFrames = CGImageSourceGetCount(imageSource)
+        guard totalFrames > 0 else {
+            throw MediaError.corruptMedia("GIF contains no frames.")
+        }
+
+        // Aspect-matched GIF mask dimensions (<= 256 px max edge).
+        let firstProps = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any]
+        let rawW = max(16, (firstProps?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 256)
+        let rawH = max(16, (firstProps?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 256)
+        let targetSize: (width: Int, height: Int) = {
+            if let explicit = dimension { return (max(16, explicit), max(16, explicit)) }
+            let maxEdge = useAI ? 256 : 160
+            return RAMFrameBankPlanner.scaledEvenSize(width: rawW, height: rawH, maxDimension: maxEdge)
+        }()
+        let maskW = targetSize.width
+        let maskH = targetSize.height
 
         if let diskCache,
-           let cached = diskCache.load(mediaURL: url, backend: effectiveBackend, width: dim, height: dim, sampleFPS: 15.0) {
+           let cached = diskCache.load(mediaURL: url, backend: effectiveBackend, width: maskW, height: maskH, sampleFPS: 15.0) {
+            FCLog.info("Mask", "GIF matte cache HIT (\(cached.sliceCount)f \(maskW)x\(maskH), \(workerEngine.rawValue)): \(url.lastPathComponent)")
             onProgress?(1.0)
             return try makeMaskBank(
                 from: cached.rawBytes,
@@ -374,15 +406,18 @@ public enum SubjectMaskGenerator {
             )
         }
 
-        if useBiRefNet,
+        if useAI,
            let modelURL = compiledModelURL,
            let workerURL = BiRefNetSubprocessRunner.locateWorkerExecutable() {
+            FCLog.info("Mask", "GIF matte cache MISS (\(maskW)x\(maskH), \(workerEngine.rawValue)): \(url.lastPathComponent)")
             guard let seq = try await BiRefNetSubprocessRunner.runSequence(
                 workerURL: workerURL,
                 kind: .gif,
+                engine: workerEngine,
                 inputURL: url,
                 modelURL: modelURL,
-                dimension: dim,
+                width: maskW,
+                height: maskH,
                 sampleFPS: 15.0,
                 onProgress: onProgress,
                 isCancelled: isCancelled
@@ -392,31 +427,23 @@ public enum SubjectMaskGenerator {
             diskCache?.save(
                 mediaURL: url,
                 backend: .birefNetLite,
-                width: dim,
-                height: dim,
+                width: maskW,
+                height: maskH,
                 sliceCount: seq.sliceCount,
                 sampleFPS: seq.effectiveFPS,
                 rawBytes: seq.bytes
             )
             return try makeMaskBank(
                 from: seq.bytes,
-                width: dim,
-                height: dim,
+                width: maskW,
+                height: maskH,
                 sliceCount: seq.sliceCount,
                 sampleFPS: seq.effectiveFPS,
                 device: device
             )
         }
 
-        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
-        guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
-            throw MediaError.corruptMedia(url.lastPathComponent)
-        }
-        let totalFrames = CGImageSourceGetCount(imageSource)
-        guard totalFrames > 0 else {
-            throw MediaError.corruptMedia("GIF contains no frames.")
-        }
-
+        let dim = max(16, maskW)
         let sliceCount = min(RAMFrameBankPlanner.maxArraySlices, totalFrames)
         let bytesPerImage = dim * dim
         let shouldCacheBytes = diskCache != nil && (sliceCount * bytesPerImage <= 32 * 1024 * 1024)
@@ -426,7 +453,7 @@ public enum SubjectMaskGenerator {
         }
 
         // Scoped CoreML engine released immediately when this function returns.
-        let birefEngine: BiRefNetMattingEngine? = useBiRefNet
+        let birefEngine: BiRefNetMattingEngine? = (useAI && !isU2Net)
             ? compiledModelURL.flatMap { try? BiRefNetMattingEngine(compiledModelURL: $0) }
             : nil
 
@@ -583,8 +610,9 @@ public enum SubjectMaskGenerator {
         }
 
         let useBiRefNet = (backend == .birefNetLite && compiledModelURL != nil)
+        let isU2Net = useBiRefNet && (compiledModelURL?.lastPathComponent.lowercased().contains("u2net") == true)
+        let workerEngine: BiRefNetWorkerCLI.Engine = isU2Net ? .u2net : .birefnet
         let effectiveBackend: SubjectSegmentationBackend = useBiRefNet ? .birefNetLite : .appleVision
-        let dim = max(16, dimension ?? (useBiRefNet ? 256 : 160))
 
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .video)
@@ -603,15 +631,40 @@ public enum SubjectMaskGenerator {
             : (assetDuration.isNumeric ? assetDuration.seconds : 0)
         guard rawDuration > 0 else { return nil }
 
-        let adaptiveBiRefNetFPS = min(4.0, max(1.5, 40.0 / max(1.0, rawDuration)))
-        let requestedSampleFPS = sampleFPS ?? (useBiRefNet ? adaptiveBiRefNetFPS : 10.0)
+        let isRotated = abs(preferredTransform.b) > 0.5 || abs(preferredTransform.c) > 0.5
+        let displaySize = naturalSize.applying(preferredTransform)
+        let uprightWidth = max(16, Int(abs(displaySize.width).rounded()))
+        let uprightHeight = max(16, Int(abs(displaySize.height).rounded()))
+
+        // Aspect-matched mask resolution keeps GPU VRAM <= 24 MB while extracting EVERY FRAME (up to 30 FPS).
+        let targetMaskSize: (width: Int, height: Int) = {
+            if let explicit = dimension { return (max(16, explicit), max(16, explicit)) }
+            let maxEdge = isU2Net ? 224 : (useBiRefNet ? 256 : 160)
+            return RAMFrameBankPlanner.scaledEvenSize(width: uprightWidth, height: uprightHeight, maxDimension: maxEdge)
+        }()
+        let maskW = targetMaskSize.width
+        let maskH = targetMaskSize.height
+        let bytesPerSlice = maskW * maskH
+        let maxVRAMBytes = 24 * 1024 * 1024
+        let maxSlicesByBudget = max(1, min(RAMFrameBankPlanner.maxArraySlices, maxVRAMBytes / max(1, bytesPerSlice)))
+
+        let adaptiveFPS: Double
+        if isU2Net {
+            let maxFitFPS = Double(maxSlicesByBudget) / max(0.5, rawDuration)
+            adaptiveFPS = min(30.0, min(nominalFPS, maxFitFPS))
+        } else if useBiRefNet {
+            adaptiveFPS = min(4.0, max(1.5, 40.0 / max(1.0, rawDuration)))
+        } else {
+            adaptiveFPS = 10.0
+        }
+        let requestedSampleFPS = sampleFPS ?? adaptiveFPS
         let clampedSampleFPS = max(1.0, min(requestedSampleFPS, nominalFPS))
         let stride = max(1, Int(floor(nominalFPS / clampedSampleFPS)))
         let effectiveSampleFPS = nominalFPS / Double(stride)
 
         if let diskCache,
-           let cached = diskCache.load(mediaURL: url, backend: effectiveBackend, width: dim, height: dim, sampleFPS: effectiveSampleFPS) {
-            FCLog.info("Mask", "Video matte cache HIT (\(cached.sliceCount)f \(dim)x\(dim), \(effectiveBackend.rawValue)): \(url.lastPathComponent)")
+           let cached = diskCache.load(mediaURL: url, backend: effectiveBackend, width: maskW, height: maskH, sampleFPS: effectiveSampleFPS) {
+            FCLog.info("Mask", "Video matte cache HIT (\(cached.sliceCount)f \(maskW)x\(maskH) @ \(String(format: "%.1f", cached.sampleFPS))fps, \(workerEngine.rawValue)): \(url.lastPathComponent)")
             onProgress?(1.0)
             return try makeMaskBank(
                 from: cached.rawBytes,
@@ -622,7 +675,7 @@ public enum SubjectMaskGenerator {
                 device: device
             )
         }
-        FCLog.info("Mask", "Video matte cache MISS (\(dim)x\(dim) @ \(String(format: "%.1f", effectiveSampleFPS))fps, \(effectiveBackend.rawValue)): \(url.lastPathComponent)")
+        FCLog.info("Mask", "Video matte cache MISS (\(maskW)x\(maskH) @ \(String(format: "%.1f", effectiveSampleFPS))fps, \(workerEngine.rawValue)): \(url.lastPathComponent)")
 
         if useBiRefNet,
            let modelURL = compiledModelURL,
@@ -630,9 +683,11 @@ public enum SubjectMaskGenerator {
             guard let seq = try await BiRefNetSubprocessRunner.runSequence(
                 workerURL: workerURL,
                 kind: .video,
+                engine: workerEngine,
                 inputURL: url,
                 modelURL: modelURL,
-                dimension: dim,
+                width: maskW,
+                height: maskH,
                 sampleFPS: requestedSampleFPS,
                 onProgress: onProgress,
                 isCancelled: isCancelled
@@ -642,26 +697,23 @@ public enum SubjectMaskGenerator {
             diskCache?.save(
                 mediaURL: url,
                 backend: .birefNetLite,
-                width: dim,
-                height: dim,
+                width: maskW,
+                height: maskH,
                 sliceCount: seq.sliceCount,
                 sampleFPS: seq.effectiveFPS,
                 rawBytes: seq.bytes
             )
             return try makeMaskBank(
                 from: seq.bytes,
-                width: dim,
-                height: dim,
+                width: maskW,
+                height: maskH,
                 sliceCount: seq.sliceCount,
                 sampleFPS: seq.effectiveFPS,
                 device: device
             )
         }
 
-        let isRotated = abs(preferredTransform.b) > 0.5 || abs(preferredTransform.c) > 0.5
-        let displaySize = naturalSize.applying(preferredTransform)
-        let uprightWidth = max(16, Int(abs(displaySize.width).rounded()))
-        let uprightHeight = max(16, Int(abs(displaySize.height).rounded()))
+        let dim = max(16, maskW)
 
         // BiRefNet gets crisp 1024px BGRA RGB detail; Vision uses 640px 420v.
         let decodeMaxEdge = useBiRefNet ? 1024 : 640

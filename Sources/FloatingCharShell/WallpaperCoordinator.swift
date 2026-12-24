@@ -345,6 +345,7 @@ public final class WallpaperCoordinator: ObservableObject {
     private let attachDesktopWindows: Bool
     private let allowModelAutoDownload: Bool
     private let modelManager: BiRefNetModelManager
+    private let u2netModelManager: U2NetModelManager
     private let matteDiskCache: MatteDiskCache
     private let renderer: ASCIIRenderer?
     private let windowController: DesktopWindowController?
@@ -373,6 +374,7 @@ public final class WallpaperCoordinator: ObservableObject {
         attachDesktopWindows: Bool = true,
         allowModelAutoDownload: Bool? = nil,
         modelManager: BiRefNetModelManager = .shared,
+        u2netModelManager: U2NetModelManager = .shared,
         matteDiskCache: MatteDiskCache = .shared,
         launchAtLogin: LaunchAtLoginManager = LaunchAtLoginManager(),
         lockScreenSync: LockScreenWallpaperSync? = nil
@@ -381,6 +383,7 @@ public final class WallpaperCoordinator: ObservableObject {
         self.attachDesktopWindows = attachDesktopWindows
         self.allowModelAutoDownload = allowModelAutoDownload ?? attachDesktopWindows
         self.modelManager = modelManager
+        self.u2netModelManager = u2netModelManager
         self.matteDiskCache = matteDiskCache
         self.launchAtLogin = launchAtLogin
         self.lockScreenSync = lockScreenSync ?? LockScreenWallpaperSync(settingsStore: settingsStore)
@@ -1183,13 +1186,16 @@ public final class WallpaperCoordinator: ObservableObject {
     }
 
     public func refreshAIModelStatus() {
-        let manager = modelManager
+        let biref = modelManager
+        let u2net = u2netModelManager
         Task { @MainActor [weak self] in
-            let installed = await manager.isInstalled()
-            let bytes = installed ? await manager.installedSizeBytes() : 0
+            let birefInstalled = await biref.isInstalled()
+            let u2netInstalled = await u2net.isInstalled()
+            let birefBytes = birefInstalled ? await biref.installedSizeBytes() : 0
+            let u2netBytes = u2netInstalled ? await u2net.installedSizeBytes() : 0
             guard let self else { return }
-            self.isAIModelInstalled = installed
-            self.aiModelSizeMB = Double(bytes) / (1024.0 * 1024.0)
+            self.isAIModelInstalled = birefInstalled || u2netInstalled
+            self.aiModelSizeMB = Double(birefBytes + u2netBytes) / (1024.0 * 1024.0)
         }
     }
 
@@ -1202,14 +1208,20 @@ public final class WallpaperCoordinator: ObservableObject {
         guard !isDownloadingAIModel else { return }
         isDownloadingAIModel = true
         aiModelDownloadProgress = 0
-        subjectStatusLabel = "Downloading AI Model…"
-        let manager = modelManager
+        subjectStatusLabel = "Downloading AI Models…"
+        let biref = modelManager
+        let u2net = u2netModelManager
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                _ = try await manager.ensureInstalled(onProgress: { [weak self] progress in
+                _ = try await biref.ensureInstalled(onProgress: { [weak self] progress in
                     Task { @MainActor [weak self] in
-                        self?.aiModelDownloadProgress = progress
+                        self?.aiModelDownloadProgress = progress * 0.5
+                    }
+                })
+                _ = try await u2net.ensureInstalled(onProgress: { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        self?.aiModelDownloadProgress = 0.5 + progress * 0.5
                     }
                 })
                 self.isDownloadingAIModel = false
@@ -1235,10 +1247,12 @@ public final class WallpaperCoordinator: ObservableObject {
 
     public func removeInstalledAIModel() {
         guard !isDownloadingAIModel else { return }
-        let manager = modelManager
+        let biref = modelManager
+        let u2net = u2netModelManager
         Task { @MainActor [weak self] in
             do {
-                try await manager.deleteInstalledModel()
+                try await biref.deleteInstalledModel()
+                try await u2net.deleteInstalledModel()
                 self?.refreshAIModelStatus()
             } catch {
                 self?.lastErrorMessage = error.localizedDescription
@@ -1344,19 +1358,56 @@ public final class WallpaperCoordinator: ObservableObject {
         subjectAnalysisProgress = encoding.first?.maskEncodeProgress ?? 0
     }
 
-    private func resolveMaskBackendAndModelURL() async -> (backend: SubjectSegmentationBackend, modelURL: URL?) {
+    private func resolveMaskBackendAndModelURL(for kind: MediaKind) async -> (backend: SubjectSegmentationBackend, modelURL: URL?, label: String) {
         let requested = config.segmentationBackend
         guard requested == .birefNetLite else {
             FCLog.info("Mask", "Selected backend: Apple Vision (built-in)")
-            return (.appleVision, nil)
+            return (.appleVision, nil, "Vision")
         }
+
+        // Route videos & animated GIFs to fast every-frame U²-Net (ANE), photos to sharp BiRefNet-Lite (1024px).
+        if kind == .video || kind == .gif {
+            if let existing = await u2netModelManager.compiledModelURL() {
+                FCLog.info("Mask", "Selected backend: U²-Net every-frame (\(existing.path))")
+                return (.birefNetLite, existing, "U²-Net AI")
+            }
+            if allowModelAutoDownload {
+                isDownloadingAIModel = true
+                aiModelDownloadProgress = 0
+                subjectStatusLabel = "Downloading Video AI…"
+                FCLog.info("Mask", "Downloading U²-Net video/GIF model...")
+                do {
+                    let installed = try await u2netModelManager.ensureInstalled(onProgress: { [weak self] progress in
+                        Task { @MainActor [weak self] in
+                            self?.aiModelDownloadProgress = progress
+                        }
+                    })
+                    isDownloadingAIModel = false
+                    aiModelDownloadProgress = 1.0
+                    subjectStatusLabel = ""
+                    refreshAIModelStatus()
+                    FCLog.info("Mask", "U²-Net ready at \(installed.path)")
+                    return (.birefNetLite, installed, "U²-Net AI")
+                } catch {
+                    isDownloadingAIModel = false
+                    aiModelDownloadProgress = 0
+                    FCLog.warn("Mask", "U²-Net download failed (\(error.localizedDescription)) — checking BiRefNet fallback")
+                }
+            }
+            if let fallback = await modelManager.compiledModelURL() {
+                FCLog.info("Mask", "Falling back to BiRefNet-Lite for \(kind.rawValue)")
+                return (.birefNetLite, fallback, "BiRefNet AI")
+            }
+            return (.appleVision, nil, "Vision")
+        }
+
         if let existing = await modelManager.compiledModelURL() {
             FCLog.info("Mask", "Selected backend: BiRefNet-Lite (\(existing.path))")
-            return (.birefNetLite, existing)
+            return (.birefNetLite, existing, "BiRefNet AI")
         }
         guard allowModelAutoDownload else {
             FCLog.info("Mask", "BiRefNet-Lite not installed and auto-download disabled — using Apple Vision fallback")
-            return (.appleVision, nil)
+            return (.appleVision, nil, "Vision")
         }
 
         isDownloadingAIModel = true
@@ -1374,13 +1425,13 @@ public final class WallpaperCoordinator: ObservableObject {
             subjectStatusLabel = ""
             refreshAIModelStatus()
             FCLog.info("Mask", "BiRefNet-Lite ready at \(installed.path)")
-            return (.birefNetLite, installed)
+            return (.birefNetLite, installed, "BiRefNet AI")
         } catch {
             isDownloadingAIModel = false
             aiModelDownloadProgress = 0
             subjectStatusLabel = "Using Vision fallback"
             FCLog.warn("Mask", "BiRefNet-Lite download failed (\(error.localizedDescription)) — falling back to Vision")
-            return (.appleVision, nil)
+            return (.appleVision, nil, "Vision")
         }
     }
 
@@ -1395,9 +1446,9 @@ public final class WallpaperCoordinator: ObservableObject {
 
         session.maskEncodeTask = Task { @MainActor [weak self, weak session] in
             guard let self, let session, !cancelFlag.get(), session.url == url else { return }
-            let resolved = await self.resolveMaskBackendAndModelURL()
+            let resolved = await self.resolveMaskBackendAndModelURL(for: .photo)
             guard !cancelFlag.get(), session.url == url else { return }
-            self.subjectStatusLabel = resolved.backend == .birefNetLite ? "BiRefNet AI" : "Vision"
+            self.subjectStatusLabel = resolved.label
 
             let wrapped: SendableTexture? = await Task.detached(priority: .userInitiated) {
                 let maskTex = try? SubjectMaskGenerator.generatePhotoMaskTexture(
@@ -1445,18 +1496,19 @@ public final class WallpaperCoordinator: ObservableObject {
 
         session.maskEncodeTask = Task { @MainActor [weak self, weak session] in
             guard let self, let session, !cancelFlag.get(), session.url == url else { return }
-            let resolved = await self.resolveMaskBackendAndModelURL()
+            let resolved = await self.resolveMaskBackendAndModelURL(for: .gif)
             guard !cancelFlag.get(), session.url == url else { return }
-            self.subjectStatusLabel = resolved.backend == .birefNetLite ? "BiRefNet AI" : "Vision"
+            self.subjectStatusLabel = resolved.label
 
             let bank = await Task.detached(priority: .utility) { [weak self, weak session] in
-                if let firstTex = try? SubjectMaskGenerator.generatePhotoMaskTexture(
+                if resolved.label != "U²-Net AI",
+                   let firstTex = try? SubjectMaskGenerator.generatePhotoMaskTexture(
                     from: url,
                     device: sendableDevice.device,
                     dimension: resolved.backend == .birefNetLite ? 512 : 256,
                     backend: resolved.backend,
                     compiledModelURL: resolved.modelURL
-                ) {
+                   ) {
                     let wrapped = SendableTexture(texture: firstTex)
                     await MainActor.run { [weak self, weak session] in
                         guard let self, let session, !cancelFlag.get(), session.url == url else { return }
@@ -1510,9 +1562,9 @@ public final class WallpaperCoordinator: ObservableObject {
 
         session.maskEncodeTask = Task { @MainActor [weak self, weak session] in
             guard let self, let session, !cancelFlag.get(), session.url == url else { return }
-            let resolved = await self.resolveMaskBackendAndModelURL()
+            let resolved = await self.resolveMaskBackendAndModelURL(for: .video)
             guard !cancelFlag.get(), session.url == url else { return }
-            self.subjectStatusLabel = resolved.backend == .birefNetLite ? "BiRefNet AI" : "Vision"
+            self.subjectStatusLabel = resolved.label
 
             let bank = await Task.detached(priority: .utility) { [weak self, weak session] in
                 if let initialTex = try? await SubjectMaskGenerator.generateInitialVideoMaskTexture(

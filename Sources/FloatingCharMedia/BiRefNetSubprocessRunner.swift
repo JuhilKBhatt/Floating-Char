@@ -19,13 +19,22 @@ public enum BiRefNetWorkerCLI {
         case video
     }
 
+    public enum Engine: String, Sendable {
+        case birefnet
+        case u2net
+    }
+
     public struct Arguments: Equatable, Sendable {
         public let kind: Kind
+        public let engine: Engine
         public let inputURL: URL
         public let modelURL: URL
-        public let dimension: Int
+        public let width: Int
+        public let height: Int
         public let sampleFPS: Double?
         public let outputURL: URL
+
+        public var dimension: Int { width }
     }
 
     public static func parseArguments(_ args: [String]) -> Arguments? {
@@ -49,17 +58,26 @@ public enum BiRefNetWorkerCLI {
               let kind = Kind(rawValue: kindRaw),
               let inputPath = values["--input"], !inputPath.isEmpty,
               let modelPath = values["--model"], !modelPath.isEmpty,
-              let dimRaw = values["--dim"], let dim = Int(dimRaw), dim >= 16,
               let outPath = values["--out"], !outPath.isEmpty else {
             return nil
         }
 
+        let dim = values["--dim"].flatMap(Int.init)
+        let width = values["--width"].flatMap(Int.init) ?? dim
+        let height = values["--height"].flatMap(Int.init) ?? dim
+        guard let w = width, let h = height, w >= 16, h >= 16 else {
+            return nil
+        }
+
+        let engine = values["--engine"].flatMap(Engine.init(rawValue:)) ?? .birefnet
         let sampleFPS = values["--sample-fps"].flatMap(Double.init)
         return Arguments(
             kind: kind,
+            engine: engine,
             inputURL: URL(fileURLWithPath: inputPath),
             modelURL: URL(fileURLWithPath: modelPath),
-            dimension: dim,
+            width: w,
+            height: h,
             sampleFPS: sampleFPS,
             outputURL: URL(fileURLWithPath: outPath)
         )
@@ -67,7 +85,7 @@ public enum BiRefNetWorkerCLI {
 
     public static func run(arguments: [String]) async -> Int32 {
         guard let parsed = parseArguments(arguments) else {
-            writeStderr("usage: --matte-worker --kind <photo|video-init|gif|video> --input <path> --model <path> --dim <int> [--sample-fps <double>] --out <path>\n")
+            writeStderr("usage: --matte-worker --kind <photo|video-init|gif|video> [--engine <birefnet|u2net>] --input <path> --model <path> (--dim <int> | --width <int> --height <int>) [--sample-fps <double>] --out <path>\n")
             return 2
         }
 
@@ -121,8 +139,15 @@ public enum BiRefNetWorkerCLI {
             return img
         }
 
-        let engine = try BiRefNetMattingEngine(compiledModelURL: args.modelURL)
-        let bytes = try engine.predictMaskBytes(cgImage: cgImage, targetWidth: args.dimension, targetHeight: args.dimension)
+        let bytes: [UInt8]
+        switch args.engine {
+        case .birefnet:
+            let engine = try BiRefNetMattingEngine(compiledModelURL: args.modelURL)
+            bytes = try engine.predictMaskBytes(cgImage: cgImage, targetWidth: args.width, targetHeight: args.height)
+        case .u2net:
+            let engine = try U2NetMattingEngine(compiledModelURL: args.modelURL)
+            bytes = try engine.predictMaskBytes(cgImage: cgImage, targetWidth: args.width, targetHeight: args.height)
+        }
         try Data(bytes).write(to: args.outputURL, options: .atomic)
         emitProgress(1.0)
     }
@@ -134,8 +159,15 @@ public enum BiRefNetWorkerCLI {
         generator.maximumSize = CGSize(width: 1280, height: 1280)
         let cgImage = try await generator.image(at: .zero).image
 
-        let engine = try BiRefNetMattingEngine(compiledModelURL: args.modelURL)
-        let bytes = try engine.predictMaskBytes(cgImage: cgImage, targetWidth: args.dimension, targetHeight: args.dimension)
+        let bytes: [UInt8]
+        switch args.engine {
+        case .birefnet:
+            let engine = try BiRefNetMattingEngine(compiledModelURL: args.modelURL)
+            bytes = try engine.predictMaskBytes(cgImage: cgImage, targetWidth: args.width, targetHeight: args.height)
+        case .u2net:
+            let engine = try U2NetMattingEngine(compiledModelURL: args.modelURL)
+            bytes = try engine.predictMaskBytes(cgImage: cgImage, targetWidth: args.width, targetHeight: args.height)
+        }
         try Data(bytes).write(to: args.outputURL, options: .atomic)
         emitProgress(1.0)
     }
@@ -151,16 +183,19 @@ public enum BiRefNetWorkerCLI {
         }
 
         let sliceCount = min(RAMFrameBankPlanner.maxArraySlices, totalFrames)
-        let dim = args.dimension
+        let w = args.width
+        let h = args.height
         let sampleFPS = args.sampleFPS ?? 15.0
-        let engine = try BiRefNetMattingEngine(compiledModelURL: args.modelURL)
+        let birefEngine = args.engine == .birefnet ? try BiRefNetMattingEngine(compiledModelURL: args.modelURL) : nil
+        let u2netEngine = args.engine == .u2net ? try U2NetMattingEngine(compiledModelURL: args.modelURL) : nil
 
-        var output = Data(capacity: 12 + sliceCount * dim * dim)
+        var output = Data(capacity: 12 + sliceCount * w * h)
         appendSequenceHeader(to: &output, sliceCount: 0, sampleFPS: sampleFPS)
 
         var previousBytes: [UInt8]?
         var writtenCount = 0
         let frameOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        let useEMA = (args.engine == .birefnet && sampleFPS < 12.0)
 
         for index in 0..<sliceCount {
             var frameErr: Error?
@@ -169,10 +204,19 @@ public enum BiRefNetWorkerCLI {
                     return
                 }
                 do {
-                    let raw = try engine.predictMaskBytes(cgImage: image, targetWidth: dim, targetHeight: dim)
-                    let smoothed = BiRefNetMattingEngine.applyTemporalEMA(current: raw, previous: previousBytes)
-                    previousBytes = smoothed
-                    output.append(contentsOf: smoothed)
+                    let raw: [UInt8]
+                    if let u2netEngine {
+                        raw = try u2netEngine.predictMaskBytes(cgImage: image, targetWidth: w, targetHeight: h)
+                    } else if let birefEngine {
+                        raw = try birefEngine.predictMaskBytes(cgImage: image, targetWidth: w, targetHeight: h)
+                    } else {
+                        throw MediaError.corruptMedia("No matting engine loaded.")
+                    }
+                    let finalBytes = useEMA
+                        ? BiRefNetMattingEngine.applyTemporalEMA(current: raw, previous: previousBytes)
+                        : raw
+                    previousBytes = finalBytes
+                    output.append(contentsOf: finalBytes)
                     writtenCount += 1
                 } catch {
                     frameErr = error
@@ -210,7 +254,9 @@ public enum BiRefNetWorkerCLI {
             throw MediaError.corruptMedia("Video duration is zero.")
         }
 
-        let adaptiveFPS = min(4.0, max(1.5, 40.0 / max(1.0, rawDuration)))
+        let adaptiveFPS = args.engine == .u2net
+            ? min(30.0, nominalFPS)
+            : min(4.0, max(1.5, 40.0 / max(1.0, rawDuration)))
         let requestedSampleFPS = args.sampleFPS ?? adaptiveFPS
         let clampedSampleFPS = max(1.0, min(requestedSampleFPS, nominalFPS))
         let stride = max(1, Int(floor(nominalFPS / clampedSampleFPS)))
@@ -221,7 +267,8 @@ public enum BiRefNetWorkerCLI {
         let displaySize = naturalSize.applying(preferredTransform)
         let uprightWidth = max(16, Int(abs(displaySize.width).rounded()))
         let uprightHeight = max(16, Int(abs(displaySize.height).rounded()))
-        let decodeSize = RAMFrameBankPlanner.scaledEvenSize(width: uprightWidth, height: uprightHeight, maxDimension: 1024)
+        let decodeMaxEdge = args.engine == .u2net ? 640 : 1024
+        let decodeSize = RAMFrameBankPlanner.scaledEvenSize(width: uprightWidth, height: uprightHeight, maxDimension: decodeMaxEdge)
 
         let reader = try AVAssetReader(asset: asset)
         let outputSettings: [String: Any] = [
@@ -272,12 +319,16 @@ public enum BiRefNetWorkerCLI {
             }
         }
 
-        let dim = args.dimension
-        let engine = try BiRefNetMattingEngine(compiledModelURL: args.modelURL)
+        let w = args.width
+        let h = args.height
+        let birefEngine = args.engine == .birefnet ? try BiRefNetMattingEngine(compiledModelURL: args.modelURL) : nil
+        let u2netEngine = args.engine == .u2net ? try U2NetMattingEngine(compiledModelURL: args.modelURL) : nil
 
-        var buffer = Data(capacity: 12 + estimatedSlices * dim * dim)
+        var buffer = Data(capacity: 12 + estimatedSlices * w * h)
         appendSequenceHeader(to: &buffer, sliceCount: 0, sampleFPS: effectiveSampleFPS)
 
+        // Never smear moving silhouettes with EMA when extracting high-FPS every-frame mattes.
+        let useEMA = (effectiveSampleFPS < 12.0)
         var previousBytes: [UInt8]?
         var decodedIndex = 0
         var writtenCount = 0
@@ -296,10 +347,19 @@ public enum BiRefNetWorkerCLI {
                 guard keep, let pb = CMSampleBufferGetImageBuffer(sb) else { return }
                 keptFrame = true
                 do {
-                    let raw = try engine.predictMaskBytes(pixelBuffer: pb, targetWidth: dim, targetHeight: dim)
-                    let smoothed = BiRefNetMattingEngine.applyTemporalEMA(current: raw, previous: previousBytes)
-                    previousBytes = smoothed
-                    buffer.append(contentsOf: smoothed)
+                    let raw: [UInt8]
+                    if let u2netEngine {
+                        raw = try u2netEngine.predictMaskBytes(pixelBuffer: pb, targetWidth: w, targetHeight: h)
+                    } else if let birefEngine {
+                        raw = try birefEngine.predictMaskBytes(pixelBuffer: pb, targetWidth: w, targetHeight: h)
+                    } else {
+                        throw MediaError.corruptMedia("No matting engine loaded.")
+                    }
+                    let finalBytes = useEMA
+                        ? BiRefNetMattingEngine.applyTemporalEMA(current: raw, previous: previousBytes)
+                        : raw
+                    previousBytes = finalBytes
+                    buffer.append(contentsOf: finalBytes)
                     writtenCount += 1
                 } catch {
                     frameErr = error
@@ -407,9 +467,11 @@ public enum BiRefNetSubprocessRunner {
     public static func runSingleFrame(
         workerURL: URL,
         kind: BiRefNetWorkerCLI.Kind,
+        engine: BiRefNetWorkerCLI.Engine = .birefnet,
         inputURL: URL,
         modelURL: URL,
-        dimension: Int
+        width: Int,
+        height: Int
     ) async throws -> [UInt8] {
         let tempOut = FileManager.default.temporaryDirectory
             .appendingPathComponent("fc-matte-\(UUID().uuidString).bin")
@@ -418,9 +480,11 @@ public enum BiRefNetSubprocessRunner {
         let args = [
             "--matte-worker",
             "--kind", kind.rawValue,
+            "--engine", engine.rawValue,
             "--input", inputURL.path,
             "--model", modelURL.path,
-            "--dim", String(dimension),
+            "--width", String(width),
+            "--height", String(height),
             "--out", tempOut.path
         ]
         let status = try await executeProcess(
@@ -434,19 +498,39 @@ public enum BiRefNetSubprocessRunner {
             throw MediaError.corruptMedia("Matte worker exited with status \(status).")
         }
         let data = try Data(contentsOf: tempOut)
-        let expected = dimension * dimension
+        let expected = width * height
         guard data.count == expected else {
             throw MediaError.corruptMedia("Unexpected matte frame output size: \(data.count) (expected \(expected))")
         }
         return [UInt8](data)
     }
 
-    public static func runSequence(
+    public static func runSingleFrame(
         workerURL: URL,
         kind: BiRefNetWorkerCLI.Kind,
         inputURL: URL,
         modelURL: URL,
-        dimension: Int,
+        dimension: Int
+    ) async throws -> [UInt8] {
+        try await runSingleFrame(
+            workerURL: workerURL,
+            kind: kind,
+            engine: .birefnet,
+            inputURL: inputURL,
+            modelURL: modelURL,
+            width: dimension,
+            height: dimension
+        )
+    }
+
+    public static func runSequence(
+        workerURL: URL,
+        kind: BiRefNetWorkerCLI.Kind,
+        engine: BiRefNetWorkerCLI.Engine = .birefnet,
+        inputURL: URL,
+        modelURL: URL,
+        width: Int,
+        height: Int,
         sampleFPS: Double?,
         onProgress: (@Sendable (Double) -> Void)? = nil,
         isCancelled: (@Sendable () -> Bool)? = nil
@@ -458,9 +542,11 @@ public enum BiRefNetSubprocessRunner {
         var args = [
             "--matte-worker",
             "--kind", kind.rawValue,
+            "--engine", engine.rawValue,
             "--input", inputURL.path,
             "--model", modelURL.path,
-            "--dim", String(dimension),
+            "--width", String(width),
+            "--height", String(height),
             "--out", tempOut.path
         ]
         if let sampleFPS {
@@ -468,7 +554,7 @@ public enum BiRefNetSubprocessRunner {
         }
 
         let start = CFAbsoluteTimeGetCurrent()
-        FCLog.info("Worker", "Spawning \(kind.rawValue) sequence worker: \(workerURL.path) dim=\(dimension) input=\(inputURL.lastPathComponent)")
+        FCLog.info("Worker", "Spawning \(kind.rawValue)[\(engine.rawValue)] worker: \(width)x\(height) input=\(inputURL.lastPathComponent)")
         let status = try await executeProcess(
             executableURL: workerURL,
             arguments: args,
@@ -484,7 +570,7 @@ public enum BiRefNetSubprocessRunner {
             FCLog.error("Worker", "Sequence worker exited \(status) after \(String(format: "%.2fs", elapsed))")
             throw MediaError.corruptMedia("Matte sequence worker exited with status \(status).")
         }
-        FCLog.info("Worker", "Sequence worker completed in \(String(format: "%.2fs", elapsed))")
+        FCLog.info("Worker", "Sequence worker[\(engine.rawValue)] completed in \(String(format: "%.2fs", elapsed))")
 
         let data = try Data(contentsOf: tempOut)
         guard data.count >= 12 else {
@@ -502,10 +588,34 @@ public enum BiRefNetSubprocessRunner {
         }
         let effectiveFPS = Double(bitPattern: fpsBits)
         let rawBytes = data.dropFirst(12)
-        guard sliceCount > 0, rawBytes.count == sliceCount * dimension * dimension else {
+        guard sliceCount > 0, rawBytes.count == sliceCount * width * height else {
             throw MediaError.corruptMedia("Matte sequence payload size mismatch.")
         }
         return (Data(rawBytes), sliceCount, max(0.5, effectiveFPS))
+    }
+
+    public static func runSequence(
+        workerURL: URL,
+        kind: BiRefNetWorkerCLI.Kind,
+        inputURL: URL,
+        modelURL: URL,
+        dimension: Int,
+        sampleFPS: Double?,
+        onProgress: (@Sendable (Double) -> Void)? = nil,
+        isCancelled: (@Sendable () -> Bool)? = nil
+    ) async throws -> (bytes: Data, sliceCount: Int, effectiveFPS: Double)? {
+        try await runSequence(
+            workerURL: workerURL,
+            kind: kind,
+            engine: .birefnet,
+            inputURL: inputURL,
+            modelURL: modelURL,
+            width: dimension,
+            height: dimension,
+            sampleFPS: sampleFPS,
+            onProgress: onProgress,
+            isCancelled: isCancelled
+        )
     }
 
     private final class LineBuffer: @unchecked Sendable {

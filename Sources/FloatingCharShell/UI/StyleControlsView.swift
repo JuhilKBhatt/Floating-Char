@@ -21,52 +21,65 @@ struct StyleControlsView: View {
         VStack(alignment: .leading, spacing: 12) {
             InsetGroupCard {
                 HStack {
-                    SectionHeaderLabel(title: "ASCII Region", systemImage: "person.crop.rectangle")
+                    SectionHeaderLabel(title: "Built-in Wallpapers", systemImage: "sparkles.tv")
                     Spacer()
-                    if coordinator.isDownloadingAIModel {
-                        AppleStatusPill(
-                            text: String(format: "AI Model %.0f%%", coordinator.aiModelDownloadProgress * 100),
-                            tint: .blue
-                        )
-                    } else if coordinator.isAnalyzingSubject {
-                        AppleStatusPill(
-                            text: String(format: "Extracting %.0f%%", coordinator.subjectAnalysisProgress * 100),
-                            tint: .orange
-                        )
-                    } else if coordinator.config.maskMode != .full {
-                        AppleStatusPill(
-                            text: coordinator.subjectStatusLabel.isEmpty
-                                ? (coordinator.config.segmentationBackend == .birefNetLite && coordinator.isAIModelInstalled ? "BiRefNet AI" : "Vision")
-                                : coordinator.subjectStatusLabel,
-                            tint: .secondary
-                        )
-                    }
+                    Text("0 MB · Live GPU")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
                 }
+                builtInWallpaperGrid
+            }
 
-                Picker("ASCII Region", selection: $coordinator.config.maskMode) {
-                    ForEach(ASCIIMaskMode.allCases, id: \.self) { mode in
-                        Text(mode.displayName).tag(mode)
+            if coordinator.currentPreset == nil {
+                InsetGroupCard {
+                    HStack {
+                        SectionHeaderLabel(title: "ASCII Region", systemImage: "person.crop.rectangle")
+                        Spacer()
+                        if coordinator.isDownloadingAIModel {
+                            AppleStatusPill(
+                                text: String(format: "AI Model %.0f%%", coordinator.aiModelDownloadProgress * 100),
+                                tint: .blue
+                            )
+                        } else if coordinator.isAnalyzingSubject {
+                            AppleStatusPill(
+                                text: String(format: "Extracting %.0f%%", coordinator.subjectAnalysisProgress * 100),
+                                tint: .orange
+                            )
+                        } else if coordinator.config.maskMode != .full {
+                            AppleStatusPill(
+                                text: coordinator.subjectStatusLabel.isEmpty
+                                    ? (coordinator.config.segmentationBackend == .birefNetLite && coordinator.isAIModelInstalled ? "BiRefNet AI" : "Vision")
+                                    : coordinator.subjectStatusLabel,
+                                tint: .secondary
+                            )
+                        }
                     }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
 
-                if coordinator.config.maskMode != .full {
-                    InspectorSliderRow(
-                        title: "Subject Backdrop",
-                        value: $coordinator.config.subjectBackdrop,
-                        range: ASCIIVisualConfig.subjectBackdropRange,
-                        format: "%.2f"
-                    )
+                    Picker("ASCII Region", selection: $coordinator.config.maskMode) {
+                        ForEach(ASCIIMaskMode.allCases, id: \.self) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
 
-                    Text(
-                        coordinator.config.maskMode == .subjectOnly
-                            ? "Extracts the subject and merges ASCII glyphs cleanly over the untouched original background."
-                            : "Renders ASCII art on the background while keeping the extracted subject crisp and clear."
-                    )
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    if coordinator.config.maskMode != .full {
+                        InspectorSliderRow(
+                            title: "Subject Backdrop",
+                            value: $coordinator.config.subjectBackdrop,
+                            range: ASCIIVisualConfig.subjectBackdropRange,
+                            format: "%.2f"
+                        )
+
+                        Text(
+                            coordinator.config.maskMode == .subjectOnly
+                                ? "Extracts the subject and merges ASCII glyphs cleanly over the untouched original background."
+                                : "Renders ASCII art on the background while keeping the extracted subject crisp and clear."
+                        )
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
 
@@ -154,6 +167,67 @@ struct StyleControlsView: View {
         .buttonStyle(.bordered)
         .tint(isActive ? Color.accentColor : Color.secondary)
         .controlSize(.mini)
+    }
+
+    private var builtInWallpaperGrid: some View {
+        let columns = [
+            GridItem(.flexible(), spacing: 8),
+            GridItem(.flexible(), spacing: 8)
+        ]
+        return LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(BuiltInWallpaperPreset.allCases) { preset in
+                builtInWallpaperCard(preset)
+            }
+        }
+    }
+
+    private func builtInWallpaperCard(_ preset: BuiltInWallpaperPreset) -> some View {
+        let isActive = coordinator.currentPreset == preset
+        let gradientColors = preset.previewColors.map { Color(red: $0.red, green: $0.green, blue: $0.blue) }
+        let borderColor: Color = isActive ? Color.accentColor : Color.primary.opacity(0.10)
+        let borderWidth: CGFloat = isActive ? 1.75 : 0.75
+
+        return Button {
+            coordinator.selectPreset(preset)
+        } label: {
+            HStack(spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(
+                            LinearGradient(colors: gradientColors, startPoint: .bottomLeading, endPoint: .topTrailing)
+                        )
+                        .frame(width: 28, height: 28)
+                    Image(systemName: preset.symbolName)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(preset.displayName)
+                        .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(preset.shortName == "Sakura" ? "Cherry Blossom" : (preset.shortName == "Ginkgo" ? "Golden Leaf" : (preset.shortName == "Aurora" ? "Northern Lights" : "ASCII Rain")))
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isActive ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.03))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: borderWidth)
+            )
+        }
+        .buttonStyle(.plain)
+        .help(preset.subtitle)
     }
 
     private var presetGrid: some View {

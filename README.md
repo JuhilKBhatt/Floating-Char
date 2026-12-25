@@ -4,7 +4,7 @@
 
 Built with **Swift 6**, **Metal**, **SwiftUI**, and **AppKit** — zero external dependencies, strict **< 200 MB RAM** footprint, and low CPU/battery impact.
 
-![Version](https://img.shields.io/badge/version-1.9.0-blue)
+![Version](https://img.shields.io/badge/version-1.10.0-blue)
 ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-6.0-orange)
 ![License](https://img.shields.io/badge/license-Apache%202.0-green)
@@ -13,6 +13,9 @@ Built with **Swift 6**, **Metal**, **SwiftUI**, and **AppKit** — zero external
 
 ## Features
 
+- **Built-in Procedural Preset Wallpapers (0 MB Media RAM)**
+  - Four live, real-time GPU ASCII wallpapers selectable in one click from **Style → Built-in Wallpapers** (and assignable per display in **Separate** mode): **Sakura Tree** (swaying cherry blossom tree with directional bark, airy blossom clouds, drifting petals, and a settled ground bed), **Autumn Ginkgo**, **Midnight Aurora**, and **Digital Rain**.
+  - Generated directly inside a Metal compute kernel (`proceduralCellCompute`) with **0 KB** bundled video bloat, **0 MB** decoded frame RAM, and **`~1 ms/frame` at `1080p`**. Works seamlessly with **Mirror / Span / Separate** multi-display layouts, Lock Screen sync, `PlaybackGovernor` smart pausing, and color/brightness/contrast/density controls.
 - **Photos, GIFs & Videos**
   - **Static photos**: PNG, JPEG, HEIC, WebP, TIFF, and AVIF via `ImageIO` (16-bit Display P3, downsampled to `1600 px` for ASCII cell sampling; renders **1 frame** and idles at **0% CPU/GPU**).
   - **Animated GIFs**: Streaming `ImageIO` decode (`kCGImagePropertyGIFUnclampedDelayTime`, clamping `< 20ms` to `100ms`) baked into a GPU-private `rgba8Unorm` `type2DArray`.

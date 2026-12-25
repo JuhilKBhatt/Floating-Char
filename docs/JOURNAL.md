@@ -27,8 +27,8 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.9.0 Every-Frame Video/GIF Matting (U²-Net CoreML on ANE) & Zero Ghosting Complete**: Added Apache 2.0 `U²-Net` (`320×320`, `Jia-Liu/U2Net-CoreML`) running natively on Apple Neural Engine inside the out-of-process `--matte-worker` subprocess for **every-frame** video/GIF extraction (`662/662` frames of `Dreamy #pitstop.mov` in **`22.25s`**, `17.82 MB` VRAM, **`75.0 MB`** parent RAM; `160/160` frames of `HolidayHome.gif` in **`3.52s`**). Disabled EMA smearing and crossfade blending when `sampleFPS >= 12.0` to eliminate ghost silhouettes completely, added low-res `CIUnsharpMask` sharpening, and tightened shader edge `smoothstep(0.20, 0.74)`. Kept `BiRefNet-Lite (1024px)` for ultra-sharp static photos (`2.66s`). **53/53 tests passing.**
-- Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.9.0.dmg`.
+- **v1.10.0 Built-in Procedural Preset Wallpapers (Sakura Tree & Curated Presets) Complete**: Added real-time GPU procedural ASCII preset wallpapers (`BuiltInWallpaperPreset`: **Sakura Tree**, **Autumn Ginkgo**, **Midnight Aurora**, **Digital Rain**) rendered directly by a new `proceduralCellCompute` + `asciiFragmentProcedural` Metal pipeline in `ASCIIShader.metal` with **0 MB media RAM**, **0 KB bundled video bloat**, and **`~1.0–1.5 ms/frame` at `1920×1080`** (full CPU+GPU sync). Works natively with `PlaybackGovernor`, multi-display **Mirror / Span / Separate**, Lock Screen sync, and color/brightness/contrast/density controls. **57/57 tests passing.**
+- Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.10.0.dmg`.
 - Next candidates (Post-v1 roadmap): Developer ID notarization & Homebrew Cask, drag-and-drop playlists, and background color controls.
 
 ---
@@ -45,6 +45,14 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-25 — v1.10.0 Built-in Procedural Preset Wallpapers (Sakura Tree & Curated Presets)
+- **Motivation**: Add ready-to-use animated ASCII wallpapers with zero external file setup, inspired by the swaying ASCII tree aesthetic (`snapgram.io_405543256868.mp4`), adapted into a **Sakura Tree** (without the bottom code overlay) alongside three complementary scenes.
+- **Completed** (`feature/preset-wallpapers`):
+  - **Domain Model (`BuiltInWallpaperPreset.swift`, `PlaybackGovernor.swift`, `AppVersion.swift`)**: Added `sakuraTree`, `autumnGinkgo`, `midnightAurora`, and `digitalRain` with a shared 56-character `proceduralGlyphRamp` addressing directional bark (`|/\:;!irvx`), foliage/blossom density, falling petals/stars, ground horizon, and rain glyphs. Added `MediaKind.preset` (`isAnimated == true`).
+  - **Procedural Metal Pipeline (`ASCIIShader.metal`, `ASCIIRenderer.swift`)**: Added `ProceduralParams` (`32 bytes`), `proceduralCellCompute`, and `asciiFragmentProcedural` (keeping `ASCIIUniforms` `112 B` and `SourceMaskParams` `32 B` untouched). Rendered **Sakura Tree** with swaying multi-harmonic breeze, root flare & directional cherry-bark boughs, volumetric pink blossom clusters with natural dark sky pockets revealing interior branches, 4 parallax drifting falling-petal layers, and a settled ground petal bed. Respects `viewportRegion` (Span mode), `colorMode`, `brightness`, `contrast`, and `saturation`.
+  - **Shell, Sync & UI (`DesktopWindowController.swift`, `LockScreenWallpaperSync.swift`, `AppSettingsStore.swift`, `WallpaperCoordinator.swift`, `MenuBarView.swift`, `StyleControlsView.swift`, `DisplaySelectorView.swift`)**: Added `DisplayDrawPayload.Source` (`.media` / `.preset`), primary & per-display preset persistence, `selectPreset(_:forDisplayUUID:)`, `<`/`>` cycling across presets, Lock Screen PNG snapshot support, **Built-in Wallpapers** 2×2 card grid in **Style**, and per-display **Preset** menu in **Displays → Separate**.
+  - **Verification**: Visually inspected `1920×1080` renders of `sakura_t0.png`, `sakura_t25.png`, `sakura_t50.png`, `ginkgo_t25.png`, `aurora_t25.png`, and `rain_t25.png` (refined crown windows, pink luminosity, bark visibility, petal drift, and aurora streaks). All **57/57 tests passing**; `1080p` CPU+GPU offscreen render times **`1.05–1.57 ms/frame`**. Rebuilt `dist/Floating-Char-1.10.0.dmg`.
 
 ### 2026-12-24 — v1.9.0 Every-Frame Video/GIF Matting (U²-Net ANE) & Zero Ghosting
 - **Root Cause (from `/Users/J.Bhatt/Desktop/Temp/Untitled.mov`)**: `BiRefNet-Lite (1024px)` capped 22s videos to `42` keyframes (`1.87 FPS`, ~`535 ms` apart). Linear crossfading (`mix(slice0, slice1, blend)`) plus `28%` EMA smearing created translucent ghost silhouettes behind fast-moving pit-crew members.

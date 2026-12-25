@@ -398,4 +398,59 @@ struct FloatingCharRendererTests {
             }
         }
     }
+
+    @Test("Sakura Tree anchors trunk/ground/sky and animates calmly without full-screen motion churn")
+    func sakuraTreeMotionIsCalmAndAnchored() throws {
+        let renderer = try ASCIIRenderer()
+        let cfg = ASCIIVisualConfig(cellWidth: 7.5, colorMode: .fullColor, colorDepth: .eightBit)
+        let w = 1920
+        let h = 1080
+        let size = CGSize(width: w, height: h)
+
+        // Warm up CoreText glyph atlas before measuring steady-state frame time.
+        _ = try renderer.renderProceduralOffscreen(
+            preset: .sakuraTree, time: 0.0, outputSize: size, pixelFormat: .bgra8Unorm, config: cfg
+        )
+
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let frameA = readBGRA(try renderer.renderProceduralOffscreen(
+            preset: .sakuraTree, time: 2.0, outputSize: size, pixelFormat: .bgra8Unorm, config: cfg
+        ))
+        let renderMS = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+        let frameB = readBGRA(try renderer.renderProceduralOffscreen(
+            preset: .sakuraTree, time: 2.5, outputSize: size, pixelFormat: .bgra8Unorm, config: cfg
+        ))
+
+        func regionDiffPct(xRange: Range<Int>, yRange: Range<Int>, threshold: Int = 18) -> (pct: Double, count: Int) {
+            var changed = 0
+            var total = 0
+            for y in yRange {
+                for x in xRange {
+                    let o = (y * w + x) * 4
+                    let d = abs(Int(frameA[o]) - Int(frameB[o]))
+                          + abs(Int(frameA[o + 1]) - Int(frameB[o + 1]))
+                          + abs(Int(frameA[o + 2]) - Int(frameB[o + 2]))
+                    if d > threshold { changed += 1 }
+                    total += 1
+                }
+            }
+            return (Double(changed) / Double(max(1, total)) * 100.0, changed)
+        }
+
+        let totalDiff = regionDiffPct(xRange: 0..<w, yRange: 0..<h)
+        let canopyDiff = regionDiffPct(xRange: 400..<1520, yRange: 100..<580)
+        let trunkDiff = regionDiffPct(xRange: 860..<1060, yRange: 620..<920)
+        let groundDiff = regionDiffPct(xRange: 0..<w, yRange: 930..<1060)
+        let outerSkyDiff = regionDiffPct(xRange: 0..<320, yRange: 100..<760)
+
+        print(String(format: "CALM_CHECK 1080p render=%.2fms total=%.2f%% (%d px) canopy=%.2f%% trunk=%.2f%% ground=%.2f%% outerSky=%.2f%%",
+                     renderMS, totalDiff.pct, totalDiff.count, canopyDiff.pct, trunkDiff.pct, groundDiff.pct, outerSkyDiff.pct))
+
+        #expect(totalDiff.count > 100, "Sakura Tree should animate gently between t=2.0 and t=2.5")
+        #expect(totalDiff.pct < 12.0, "Total screen churn too high: \(totalDiff.pct)%")
+        #expect(trunkDiff.pct < 0.5, "Trunk should stay anchored (got \(trunkDiff.pct)%)")
+        #expect(groundDiff.pct < 0.5, "Ground bed should stay anchored (got \(groundDiff.pct)%)")
+        #expect(outerSkyDiff.pct < 0.5, "Outer night sky should stay anchored (got \(outerSkyDiff.pct)%)")
+        #expect(renderMS < 15.0, "1080p offscreen sync render unexpectedly slow: \(renderMS) ms")
+    }
 }

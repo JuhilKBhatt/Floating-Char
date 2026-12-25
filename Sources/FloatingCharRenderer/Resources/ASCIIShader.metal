@@ -758,7 +758,7 @@ static inline void evalLobe(
     float2 center,
     float2 radii,
     float angle,
-    float swayOffset,
+    float groundY,
     float time,
     float phase,
     float weight,
@@ -766,8 +766,13 @@ static inline void evalLobe(
     thread float& shadeAccum,
     thread float& weightAccum
 ) {
-    float localFlutter = swayOffset + 0.005 * sin(time * 1.9 + phase) * (0.4 + 0.6 * p.y);
-    float2 q = p - (center + float2(localFlutter, 0.003 * cos(time * 1.3 + phase)));
+    // Slow, localized traveling breeze wave: zero motion at trunk base, ~1-2 cells at outer tips.
+    float heightWeight = pow(clamp((groundY - center.y) / 0.72, 0.0, 1.0), 1.45);
+    float gust = sin(time * 0.55 - center.x * 2.6 + phase * 0.35) * 0.65
+               + sin(time * 0.92 - center.x * 1.3 + 1.4) * 0.35;
+    float localSwayX = 0.009 * heightWeight * gust;
+    float localSwayY = 0.002 * heightWeight * cos(time * 0.68 - center.x * 2.0 + phase * 0.5);
+    float2 q = p - (center + float2(localSwayX, localSwayY));
     float ca = cos(angle);
     float sa = sin(angle);
     float2 r = float2(q.x * ca - q.y * sa, q.x * sa + q.y * ca) / radii;
@@ -795,93 +800,93 @@ static inline void evaluateTreePreset(
     thread float& outGlyph,
     thread float& outUnderlayScale
 ) {
-    float px = (globalUV.x - 0.5) * clamp(aspect, 1.0, 2.2);
+    float clampedAspect = clamp(aspect, 1.0, 2.2);
+    float px = (globalUV.x - 0.5) * clampedAspect;
     float py = globalUV.y;
     float2 p = float2(px, py);
 
-    // Multi-harmonic gentle breeze anchored at the trunk base (py = 0.87).
-    float windBase = 0.019 * sin(time * 0.88)
-                   + 0.009 * sin(time * 2.05 + 1.1)
-                   + 0.004 * cos(time * 0.42);
     float groundY = 0.875;
-    float swayHeight = pow(clamp((groundY - py) / 0.72, 0.0, 1.0), 1.55);
-    float sway = windBase * swayHeight;
+    // Slow traveling breeze wave for outer twig tips & foliage texture (anchored at base/trunk).
+    float gustField = sin(time * 0.55 - px * 2.6) * 0.65
+                    + sin(time * 0.92 - px * 1.3 + 1.4) * 0.35;
+    float tipHeight = pow(clamp((groundY - py) / 0.72, 0.0, 1.0), 1.65);
+    float localBreeze = 0.0085 * tipHeight * gustField;
 
     float cellSeed = hash21(float2(gid) + 0.17);
-    float shimmer = 0.88 + 0.12 * sin(time * 2.3 + cellSeed * 18.85);
+    // Gentle, slow brightness wave across the canopy (never drives glyph selection -> zero strobing).
+    float lightWave = 0.93 + 0.07 * sin(time * 0.70 - px * 3.0);
 
     outRGB = uniforms.backgroundColor.rgb;
     outGlyph = 0.0;
     outUnderlayScale = 0.0;
 
-    // ---- 1. Organic Trunk & Spreading Boughs ----
+    // ---- 1. Stationary Trunk, Roots & Lower Forks (tiny flex only on outermost upper tips) ----
     float2 basePos = float2(0.0, groundY);
-    float2 trunkMid = float2(isSakura ? -0.014 : -0.005, 0.70) + float2(windBase * 0.08, 0.0);
-    float2 trunkTop = float2(isSakura ? 0.008 : 0.002, isSakura ? 0.54 : 0.52) + float2(windBase * 0.24, 0.0);
+    float2 trunkMid = float2(isSakura ? -0.014 : -0.005, 0.70);
+    float2 trunkTop = float2(isSakura ? 0.008 : 0.002, isSakura ? 0.54 : 0.52);
 
-    float2 swMid = float2(windBase * 0.45, 0.0);
-    float2 swHigh = float2(windBase * 0.82, 0.0);
-    float2 swTip = float2(windBase * 1.12, 0.0);
+    float2 swTipL = float2(0.0045 * sin(time * 0.55 + 0.6), 0.0);
+    float2 swTipR = float2(0.0045 * sin(time * 0.55 - 0.6), 0.0);
 
     float bestEdge = -10.0;
     float2 bestA = basePos;
     float2 bestB = trunkMid;
     float bestT = 0.0;
 
-    // Root flare at base
+    // Root flare at base (100% stationary)
     testBranch(p, float2(-0.088, groundY + 0.018), float2(-0.024, groundY - 0.028), 0.013, 0.022, bestEdge, bestA, bestB, bestT);
     testBranch(p, float2( 0.092, groundY + 0.016), float2( 0.024, groundY - 0.028), 0.013, 0.022, bestEdge, bestA, bestB, bestT);
     testBranch(p, float2(-0.048, groundY + 0.022), float2(-0.010, groundY - 0.045), 0.016, 0.028, bestEdge, bestA, bestB, bestT);
     testBranch(p, float2( 0.052, groundY + 0.022), float2( 0.012, groundY - 0.045), 0.016, 0.028, bestEdge, bestA, bestB, bestT);
 
-    // Main sinuous trunk
+    // Main sinuous trunk (100% stationary)
     float trunkBaseR = isSakura ? 0.050 : 0.044;
     testBranch(p, basePos, trunkMid, trunkBaseR, 0.035, bestEdge, bestA, bestB, bestT);
     testBranch(p, trunkMid, trunkTop, 0.035, 0.025, bestEdge, bestA, bestB, bestT);
 
     if (isSakura) {
         // Wide, gracefully arched cherry-blossom boughs
-        float2 forkL = float2(-0.155, 0.445) + swMid;
-        float2 forkR = float2( 0.165, 0.435) + swMid;
-        float2 forkC = float2(-0.012, 0.375) + swMid * 1.15;
+        float2 forkL = float2(-0.155, 0.445);
+        float2 forkR = float2( 0.165, 0.435);
+        float2 forkC = float2(-0.012, 0.375);
 
         testBranch(p, trunkTop, forkL, 0.023, 0.014, bestEdge, bestA, bestB, bestT);
         testBranch(p, trunkTop, forkR, 0.022, 0.014, bestEdge, bestA, bestB, bestT);
         testBranch(p, trunkTop, forkC, 0.018, 0.011, bestEdge, bestA, bestB, bestT);
 
-        // Secondary & weeping outer boughs reaching across canopy pockets
-        testBranch(p, forkL, float2(-0.335, 0.405) + swHigh, 0.013, 0.006, bestEdge, bestA, bestB, bestT);
-        testBranch(p, forkL, float2(-0.275, 0.305) + swHigh, 0.012, 0.006, bestEdge, bestA, bestB, bestT);
-        testBranch(p, float2(-0.335, 0.405) + swHigh, float2(-0.445, 0.468) + swTip, 0.007, 0.0035, bestEdge, bestA, bestB, bestT);
-        testBranch(p, float2(-0.275, 0.305) + swHigh, float2(-0.180, 0.228) + swTip, 0.007, 0.0035, bestEdge, bestA, bestB, bestT);
+        // Secondary & weeping outer boughs (subtle <= 0.0045 flex only on outermost upper tips)
+        testBranch(p, forkL, float2(-0.335, 0.405), 0.013, 0.006, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkL, float2(-0.275, 0.305), 0.012, 0.006, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2(-0.335, 0.405), float2(-0.445, 0.468) + swTipL, 0.007, 0.0035, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2(-0.275, 0.305), float2(-0.180, 0.228) + swTipL, 0.007, 0.0035, bestEdge, bestA, bestB, bestT);
 
-        testBranch(p, forkR, float2( 0.340, 0.388) + swHigh, 0.013, 0.006, bestEdge, bestA, bestB, bestT);
-        testBranch(p, forkR, float2( 0.255, 0.278) + swHigh, 0.011, 0.0055, bestEdge, bestA, bestB, bestT);
-        testBranch(p, float2( 0.340, 0.388) + swHigh, float2( 0.450, 0.448) + swTip, 0.007, 0.0035, bestEdge, bestA, bestB, bestT);
-        testBranch(p, float2( 0.255, 0.278) + swHigh, float2( 0.150, 0.215) + swTip, 0.007, 0.0035, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkR, float2( 0.340, 0.388), 0.013, 0.006, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkR, float2( 0.255, 0.278), 0.011, 0.0055, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2( 0.340, 0.388), float2( 0.450, 0.448) + swTipR, 0.007, 0.0035, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2( 0.255, 0.278), float2( 0.150, 0.215) + swTipR, 0.007, 0.0035, bestEdge, bestA, bestB, bestT);
 
-        testBranch(p, forkC, float2(-0.105, 0.242) + swTip, 0.010, 0.0045, bestEdge, bestA, bestB, bestT);
-        testBranch(p, forkC, float2( 0.090, 0.228) + swTip, 0.0095, 0.0045, bestEdge, bestA, bestB, bestT);
-        testBranch(p, float2(-0.012, 0.580) + swMid * 0.4, float2(-0.195, 0.500) + swHigh * 0.7, 0.011, 0.0045, bestEdge, bestA, bestB, bestT);
-        testBranch(p, float2( 0.008, 0.560) + swMid * 0.4, float2( 0.205, 0.490) + swHigh * 0.7, 0.011, 0.0045, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkC, float2(-0.105, 0.242) + swTipL * 0.8, 0.010, 0.0045, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkC, float2( 0.090, 0.228) + swTipR * 0.8, 0.0095, 0.0045, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2(-0.012, 0.580), float2(-0.195, 0.500), 0.011, 0.0045, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2( 0.008, 0.560), float2( 0.205, 0.490), 0.011, 0.0045, bestEdge, bestA, bestB, bestT);
     } else {
         // Stately dome ginkgo branches (homage to reference video)
-        float2 forkL = float2(-0.125, 0.415) + swMid;
-        float2 forkR = float2( 0.130, 0.405) + swMid;
-        float2 forkC = float2( 0.000, 0.335) + swMid * 1.15;
+        float2 forkL = float2(-0.125, 0.415);
+        float2 forkR = float2( 0.130, 0.405);
+        float2 forkC = float2( 0.000, 0.335);
 
         testBranch(p, trunkTop, forkL, 0.022, 0.013, bestEdge, bestA, bestB, bestT);
         testBranch(p, trunkTop, forkR, 0.022, 0.013, bestEdge, bestA, bestB, bestT);
         testBranch(p, trunkTop, forkC, 0.018, 0.011, bestEdge, bestA, bestB, bestT);
 
-        testBranch(p, forkL, float2(-0.285, 0.355) + swHigh, 0.012, 0.0055, bestEdge, bestA, bestB, bestT);
-        testBranch(p, forkL, float2(-0.190, 0.250) + swHigh, 0.011, 0.005, bestEdge, bestA, bestB, bestT);
-        testBranch(p, forkR, float2( 0.290, 0.345) + swHigh, 0.012, 0.0055, bestEdge, bestA, bestB, bestT);
-        testBranch(p, forkR, float2( 0.200, 0.242) + swHigh, 0.011, 0.005, bestEdge, bestA, bestB, bestT);
-        testBranch(p, forkC, float2(-0.080, 0.195) + swTip, 0.010, 0.0045, bestEdge, bestA, bestB, bestT);
-        testBranch(p, forkC, float2( 0.088, 0.190) + swTip, 0.010, 0.0045, bestEdge, bestA, bestB, bestT);
-        testBranch(p, float2(-0.008, 0.570) + swMid * 0.4, float2(-0.195, 0.500) + swHigh * 0.7, 0.011, 0.0045, bestEdge, bestA, bestB, bestT);
-        testBranch(p, float2( 0.006, 0.558) + swMid * 0.4, float2( 0.200, 0.492) + swHigh * 0.7, 0.011, 0.0045, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkL, float2(-0.285, 0.355), 0.012, 0.0055, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkL, float2(-0.190, 0.250), 0.011, 0.005, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkR, float2( 0.290, 0.345), 0.012, 0.0055, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkR, float2( 0.200, 0.242), 0.011, 0.005, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkC, float2(-0.080, 0.195) + swTipL * 0.8, 0.010, 0.0045, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkC, float2( 0.088, 0.190) + swTipR * 0.8, 0.010, 0.0045, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2(-0.008, 0.570), float2(-0.195, 0.500), 0.011, 0.0045, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2( 0.006, 0.558), float2( 0.200, 0.492), 0.011, 0.0045, bestEdge, bestA, bestB, bestT);
     }
 
     float barkGrain = valueNoise(float2(px * 44.0, py * 18.0));
@@ -898,60 +903,60 @@ static inline void evaluateTreePreset(
         outUnderlayScale = 0.08;
     }
 
-    // ---- 2. Volumetric Canopy Clusters with Natural Sky Gaps ----
+    // ---- 2. Volumetric Canopy Clusters with Gentle Localized Breeze Wave ----
     float density = 0.0;
     float shadeAccum = 0.0;
     float weightAccum = 0.0001;
 
     if (isSakura) {
         // Broad rounded Japanese cherry crown (no flat plateau or spike)
-        evalLobe(p, float2(-0.04, 0.175), float2(0.145, 0.082), -0.06, sway, time, 0.2, 0.94, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.09, 0.185), float2(0.128, 0.078),  0.14, sway, time, 1.4, 0.92, density, shadeAccum, weightAccum);
-        evalLobe(p, float2(-0.18, 0.215), float2(0.132, 0.084), -0.20, sway, time, 1.1, 0.92, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.21, 0.220), float2(0.125, 0.080),  0.22, sway, time, 2.0, 0.91, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.04, 0.175), float2(0.145, 0.082), -0.06, groundY, time, 0.2, 0.94, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.09, 0.185), float2(0.128, 0.078),  0.14, groundY, time, 1.4, 0.92, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.18, 0.215), float2(0.132, 0.084), -0.20, groundY, time, 1.1, 0.92, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.21, 0.220), float2(0.125, 0.080),  0.22, groundY, time, 2.0, 0.91, density, shadeAccum, weightAccum);
         // Mid wide sweeping wings
-        evalLobe(p, float2(-0.29, 0.305), float2(0.148, 0.092), -0.24, sway, time, 2.9, 0.95, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.28, 0.295), float2(0.145, 0.090),  0.24, sway, time, 3.7, 0.94, density, shadeAccum, weightAccum);
-        evalLobe(p, float2(-0.09, 0.295), float2(0.125, 0.078),  0.08, sway, time, 4.4, 0.88, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.10, 0.305), float2(0.122, 0.076), -0.10, sway, time, 5.1, 0.87, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.29, 0.305), float2(0.148, 0.092), -0.24, groundY, time, 2.9, 0.95, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.28, 0.295), float2(0.145, 0.090),  0.24, groundY, time, 3.7, 0.94, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.09, 0.295), float2(0.125, 0.078),  0.08, groundY, time, 4.4, 0.88, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.10, 0.305), float2(0.122, 0.076), -0.10, groundY, time, 5.1, 0.87, density, shadeAccum, weightAccum);
         // Outer cascading cherry blossom boughs
-        evalLobe(p, float2(-0.39, 0.395), float2(0.132, 0.088), -0.32, sway, time, 0.7, 0.93, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.39, 0.382), float2(0.136, 0.086),  0.30, sway, time, 1.6, 0.92, density, shadeAccum, weightAccum);
-        evalLobe(p, float2(-0.22, 0.415), float2(0.122, 0.078),  0.08, sway, time, 2.5, 0.86, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.23, 0.405), float2(0.126, 0.080), -0.10, sway, time, 3.3, 0.86, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.39, 0.395), float2(0.132, 0.088), -0.32, groundY, time, 0.7, 0.93, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.39, 0.382), float2(0.136, 0.086),  0.30, groundY, time, 1.6, 0.92, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.22, 0.415), float2(0.122, 0.078),  0.08, groundY, time, 2.5, 0.86, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.23, 0.405), float2(0.126, 0.080), -0.10, groundY, time, 3.3, 0.86, density, shadeAccum, weightAccum);
         // Hanging weeping blossom tips framing the trunk
-        evalLobe(p, float2(-0.46, 0.485), float2(0.088, 0.072), -0.35, sway, time, 4.2, 0.82, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.46, 0.468), float2(0.092, 0.074),  0.34, sway, time, 5.6, 0.84, density, shadeAccum, weightAccum);
-        evalLobe(p, float2(-0.31, 0.505), float2(0.094, 0.064), -0.12, sway, time, 0.9, 0.80, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.32, 0.495), float2(0.096, 0.066),  0.14, sway, time, 2.3, 0.80, density, shadeAccum, weightAccum);
-        evalLobe(p, float2(-0.15, 0.515), float2(0.078, 0.052),  0.05, sway, time, 3.9, 0.72, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.17, 0.505), float2(0.082, 0.055), -0.05, sway, time, 4.8, 0.74, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.46, 0.485), float2(0.088, 0.072), -0.35, groundY, time, 4.2, 0.82, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.46, 0.468), float2(0.092, 0.074),  0.34, groundY, time, 5.6, 0.84, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.31, 0.505), float2(0.094, 0.064), -0.12, groundY, time, 0.9, 0.80, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.32, 0.495), float2(0.096, 0.066),  0.14, groundY, time, 2.3, 0.80, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.15, 0.515), float2(0.078, 0.052),  0.05, groundY, time, 3.9, 0.72, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.17, 0.505), float2(0.082, 0.055), -0.05, groundY, time, 4.8, 0.74, density, shadeAccum, weightAccum);
         // Outer feathery edge puffs
-        evalLobe(p, float2(-0.50, 0.405), float2(0.068, 0.054), -0.22, sway, time, 3.1, 0.70, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.50, 0.388), float2(0.070, 0.056),  0.22, sway, time, 0.5, 0.72, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.50, 0.405), float2(0.068, 0.054), -0.22, groundY, time, 3.1, 0.70, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.50, 0.388), float2(0.070, 0.056),  0.22, groundY, time, 0.5, 0.72, density, shadeAccum, weightAccum);
     } else {
         // Stately layered dome canopy for Autumn Ginkgo
-        evalLobe(p, float2( 0.00, 0.165), float2(0.118, 0.084),  0.00, sway, time, 0.3, 0.95, density, shadeAccum, weightAccum);
-        evalLobe(p, float2(-0.12, 0.215), float2(0.132, 0.090), -0.15, sway, time, 1.2, 0.95, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.12, 0.215), float2(0.132, 0.090),  0.15, sway, time, 2.1, 0.95, density, shadeAccum, weightAccum);
-        evalLobe(p, float2(-0.24, 0.315), float2(0.140, 0.096), -0.20, sway, time, 3.0, 0.96, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.24, 0.315), float2(0.140, 0.096),  0.20, sway, time, 3.9, 0.96, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.00, 0.305), float2(0.142, 0.090),  0.02, sway, time, 4.7, 0.90, density, shadeAccum, weightAccum);
-        evalLobe(p, float2(-0.31, 0.425), float2(0.118, 0.088), -0.24, sway, time, 0.8, 0.90, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.31, 0.425), float2(0.118, 0.088),  0.24, sway, time, 1.7, 0.90, density, shadeAccum, weightAccum);
-        evalLobe(p, float2(-0.18, 0.460), float2(0.110, 0.080),  0.05, sway, time, 2.6, 0.86, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.18, 0.460), float2(0.110, 0.080), -0.05, sway, time, 3.4, 0.86, density, shadeAccum, weightAccum);
-        evalLobe(p, float2(-0.28, 0.540), float2(0.088, 0.068), -0.18, sway, time, 4.3, 0.78, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.28, 0.540), float2(0.088, 0.068),  0.18, sway, time, 5.2, 0.78, density, shadeAccum, weightAccum);
-        evalLobe(p, float2(-0.15, 0.550), float2(0.075, 0.055),  0.08, sway, time, 1.5, 0.72, density, shadeAccum, weightAccum);
-        evalLobe(p, float2( 0.15, 0.550), float2(0.075, 0.055), -0.08, sway, time, 2.9, 0.72, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.00, 0.165), float2(0.118, 0.084),  0.00, groundY, time, 0.3, 0.95, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.12, 0.215), float2(0.132, 0.090), -0.15, groundY, time, 1.2, 0.95, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.12, 0.215), float2(0.132, 0.090),  0.15, groundY, time, 2.1, 0.95, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.24, 0.315), float2(0.140, 0.096), -0.20, groundY, time, 3.0, 0.96, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.24, 0.315), float2(0.140, 0.096),  0.20, groundY, time, 3.9, 0.96, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.00, 0.305), float2(0.142, 0.090),  0.02, groundY, time, 4.7, 0.90, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.31, 0.425), float2(0.118, 0.088), -0.24, groundY, time, 0.8, 0.90, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.31, 0.425), float2(0.118, 0.088),  0.24, groundY, time, 1.7, 0.90, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.18, 0.460), float2(0.110, 0.080),  0.05, groundY, time, 2.6, 0.86, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.18, 0.460), float2(0.110, 0.080), -0.05, groundY, time, 3.4, 0.86, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.28, 0.540), float2(0.088, 0.068), -0.18, groundY, time, 4.3, 0.78, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.28, 0.540), float2(0.088, 0.068),  0.18, groundY, time, 5.2, 0.78, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.15, 0.550), float2(0.075, 0.055),  0.08, groundY, time, 1.5, 0.72, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.15, 0.550), float2(0.075, 0.055), -0.08, groundY, time, 2.9, 0.72, density, shadeAccum, weightAccum);
     }
 
     if (density > 0.04) {
-        // Carve crisp natural sky pockets and airy blossom edges using drifting FBM.
-        float2 noiseCoord = (p - float2(sway, 0.0)) * float2(10.8, 12.2) + float2(sin(time * 0.18) * 0.4, 0.0);
+        // Noise rides strictly with localBreeze so foliage never crawls or strobes in place.
+        float2 noiseCoord = (p - float2(localBreeze, 0.0)) * float2(10.8, 12.2);
         float cloud = fbm2D(noiseCoord);
-        float fineNoise = valueNoise(noiseCoord * 3.1 + float2(0.0, time * 0.15));
+        float fineNoise = valueNoise(noiseCoord * 3.1);
 
         // Natural branch windows inside the crown so dark boughs peek through like the reference tree.
         float forkWindow = 1.0 - 0.58 * exp(-dot((p - float2(0.0, 0.46)) / float2(0.11, 0.095), (p - float2(0.0, 0.46)) / float2(0.11, 0.095)));
@@ -968,8 +973,8 @@ static inline void evaluateTreePreset(
         bool barkInFront = hasBark && (py > 0.36) && (foliageAlpha < 0.42);
         if (!barkInFront && foliageAlpha > 0.065) {
             float avgShade = shadeAccum / weightAccum;
-            float lit = clamp(avgShade * 0.80 + fineNoise * 0.24 + (0.46 - py) * 0.45, 0.0, 1.0) * shimmer;
-            lit = clamp(pow(lit, 0.86), 0.0, 1.0);
+            float baseLit = clamp(avgShade * 0.80 + fineNoise * 0.24 + (0.46 - py) * 0.45, 0.0, 1.0);
+            float litColor = clamp(pow(baseLit, 0.86) * lightWave, 0.0, 1.0);
 
             float3 baseColor;
             if (isSakura) {
@@ -978,7 +983,7 @@ static inline void evaluateTreePreset(
                     float3(0.95, 0.40, 0.64), // vibrant sakura rose
                     float3(1.00, 0.70, 0.85), // luminous blossom pink
                     float3(1.00, 0.94, 0.98), // sunlit white-pink highlight
-                    lit
+                    litColor
                 );
             } else {
                 baseColor = ramp4(
@@ -986,85 +991,87 @@ static inline void evaluateTreePreset(
                     float3(0.86, 0.58, 0.15), // warm autumn ochre
                     float3(1.00, 0.84, 0.34), // golden ginkgo yellow
                     float3(1.00, 0.97, 0.76), // sunlit pale gold
-                    lit
+                    litColor
                 );
             }
 
-            float densityPick = clamp(lit * 0.78 + foliageAlpha * 0.35 + (cellSeed - 0.5) * 0.20, 0.0, 1.0);
+            // Glyph choice uses only calm baseLit (zero time strobing).
+            float densityPick = clamp(baseLit * 0.78 + foliageAlpha * 0.35 + (cellSeed - 0.5) * 0.20, 0.0, 1.0);
             float glyphIdx = 11.0 + clamp(round(densityPick * 21.0), 0.0, 21.0);
-            outRGB = applyPresetColorMode(baseColor, lit, uniforms);
+            outRGB = applyPresetColorMode(baseColor, litColor, uniforms);
             outGlyph = glyphIdx;
             outUnderlayScale = clamp(foliageAlpha * 0.16, 0.0, 0.14);
         }
     }
 
-    // ---- 3. Drifting Falling Petals (4 Parallax Layers) ----
-    // Evaluated in cell-space so every petal sits cleanly inside an ASCII character cell.
-    float cellW = max(uniforms.cellSize.x, 4.0);
-    float cellH = max(uniforms.cellSize.y, 4.0);
-    float2 gridRes = max(uniforms.viewportSize / float2(cellW, cellH), float2(1.0));
-    float2 cellF = globalUV * gridRes;
+    // ---- 3. Subtle 100% Stationary Night Sky Starfield (Anchored Frame of Reference) ----
+    if (outGlyph == 0.0 && py < groundY - 0.04 && cellSeed > 0.992) {
+        float starPhase = fract(cellSeed * 137.3);
+        float twinkle = 0.65 + 0.35 * sin(time * 0.90 + cellSeed * 40.0);
+        float3 starColor = isSakura
+            ? mix(float3(0.66, 0.68, 0.82), float3(0.96, 0.84, 0.90), starPhase)
+            : mix(float3(0.64, 0.68, 0.78), float3(0.96, 0.90, 0.76), starPhase);
+        outRGB = applyPresetColorMode(starColor * (0.48 * twinkle), 0.35 * twinkle, uniforms);
+        outGlyph = (starPhase > 0.72) ? 38.0 : ((starPhase > 0.42) ? 36.0 : 33.0);
+        outUnderlayScale = 0.0;
+    }
 
-    float bestPetalIntensity = 0.0;
-    float bestPetalGlyph = 0.0;
-    float bestPetalSeed = 0.0;
+    // ---- 4. 36 Independent Falling Petals Detaching from the Canopy ----
+    // No full-screen grid scrolling: each petal follows its own slow curved arc.
+    float halfCellX = 0.5 * (uniforms.cellSize.x / max(uniforms.viewportSize.x, 1.0)) * clampedAspect;
+    float halfCellY = 0.5 * (uniforms.cellSize.y / max(uniforms.viewportSize.y, 1.0));
 
-    for (int layer = 0; layer < 4; ++layer) {
-        float fl = float(layer);
-        float fallSpeed = 2.6 + fl * 1.15;
-        float driftSpeed = 2.0 + fl * 0.80 + windBase * 24.0;
-        float swayAmp = 1.5 + fl * 0.48;
-        float yShift = floor(time * fallSpeed);
-        float xShift = floor(time * driftSpeed + sin(time * (0.9 + fl * 0.25) + fl * 2.1) * swayAmp);
+    for (int i = 0; i < 36; ++i) {
+        float fi = float(i);
+        float r0 = hash21(float2(fi * 1.37 + 3.1, 7.9));
+        float r1 = hash21(float2(fi * 2.11 + 11.3, 19.7));
+        float r2 = hash21(float2(fi * 3.07 + 23.9, 5.3));
+        float r3 = hash21(float2(fi * 4.19 + 41.1, 13.1));
 
-        float2 sampleCell = float2(cellF.x - xShift, cellF.y - yShift);
-        float2 id = floor(sampleCell) + float2(fl * 73.1, fl * 41.7);
-        float r = hash21(id);
-        float threshold = (isSakura ? 0.9898 : 0.9918) - fl * 0.0005;
+        float life = 7.5 + r0 * 7.0;              // 7.5..14.5 seconds per slow fall
+        float u = fract(time / life + r1);        // staggered independent progress 0..1
 
-        if (r > threshold && py > 0.12 && py < groundY + 0.03) {
-            // Concentrate slightly richer petals around/below the canopy drip line & downwind.
-            float canopySpread = exp(-abs(px - 0.08) * 1.25);
-            float r2 = hash21(id + 19.3);
-            if (r2 < 0.42 + 0.58 * canopySpread) {
-                float twinkle = 0.65 + 0.35 * sin(time * (2.6 + fl * 0.8) + r2 * 25.0);
-                float fadeBottom = smoothstep(groundY + 0.03, groundY - 0.05, py);
-                float fadeTop = smoothstep(0.12, 0.20, py);
-                float intensity = twinkle * fadeBottom * fadeTop * (0.72 + 0.28 * (fl / 3.0));
-                if (intensity > bestPetalIntensity) {
-                    bestPetalIntensity = intensity;
-                    bestPetalSeed = r2;
-                    bestPetalGlyph = 33.0 + floor(hash21(id + 51.9) * 9.99);
-                }
+        float spawnX = (r2 * 2.0 - 1.0) * 0.44;
+        float spawnY = 0.20 + r3 * 0.30;
+        float downwindDrift = (0.12 + r0 * 0.22) * u;
+        float flutterFreq = 0.75 + r2 * 0.85;
+        float flutterX = 0.014 * sin(time * flutterFreq + fi * 2.31);
+
+        float petalX = spawnX + downwindDrift + flutterX;
+        float petalY = spawnY + (groundY - spawnY) * u;
+
+        if (abs(px - petalX) <= halfCellX && abs(py - petalY) <= halfCellY) {
+            float fadeIn = smoothstep(0.0, 0.08, u);
+            float fadeOut = smoothstep(1.0, 0.86, u);
+            float alpha = fadeIn * fadeOut;
+            if (alpha > 0.05 && (outGlyph == 0.0 || r3 > 0.62)) {
+                float3 pColor = isSakura
+                    ? mix(float3(0.96, 0.56, 0.76), float3(1.00, 0.92, 0.97), r2)
+                    : mix(float3(0.94, 0.70, 0.24), float3(1.00, 0.95, 0.68), r2);
+                outRGB = applyPresetColorMode(pColor * (0.65 + 0.40 * alpha), alpha, uniforms);
+                outGlyph = 33.0 + floor(r1 * 9.99);
+                outUnderlayScale = 0.02 * alpha;
             }
+            break;
         }
     }
 
-    if (bestPetalIntensity > 0.16 && (outGlyph == 0.0 || bestPetalSeed > 0.55)) {
-        float3 pColor = isSakura
-            ? mix(float3(0.98, 0.58, 0.78), float3(1.00, 0.94, 0.98), bestPetalSeed)
-            : mix(float3(0.96, 0.72, 0.24), float3(1.00, 0.96, 0.68), bestPetalSeed);
-        outRGB = applyPresetColorMode(pColor * (0.78 + 0.48 * bestPetalIntensity), bestPetalIntensity, uniforms);
-        outGlyph = bestPetalGlyph;
-        outUnderlayScale = 0.03;
-    }
-
-    // ---- 4. Ground Horizon & Settled Blossom Petal Bed ----
+    // ---- 5. 100% Stationary Ground Horizon & Settled Blossom Petal Bed ----
     if (py >= groundY - 0.025 && py <= 0.975) {
         float gDepth = (py - (groundY - 0.025)) / 0.125; // 0..1 downward
         float horizonWidth = isSakura ? 0.84 : 0.76;
         float moundEnv = exp(-pow(px / (horizonWidth * mix(0.62, 1.0, gDepth)), 2.0) * 1.6);
-        float gNoise = fbm2D(float2(px * 10.0 + time * 0.02, py * 36.0));
+        float gNoise = fbm2D(float2(px * 10.0, py * 36.0));
         float densityGround = moundEnv * smoothstep(0.0, 0.18, gDepth) * smoothstep(1.0, 0.55, gDepth);
         float petalChance = hash21(float2(gid) + float2(7.7, 2.3));
 
         if (!hasBark && densityGround > 0.14 && (gNoise * densityGround > 0.095 || petalChance > 0.92 - densityGround * 0.35)) {
             float isSettledPetal = step(0.56 - densityGround * 0.16, petalChance);
-            float groundShimmer = 0.82 + 0.18 * sin(time * 1.4 + cellSeed * 15.0);
+            float groundPulse = 0.93 + 0.07 * sin(time * 0.65 + cellSeed * 6.283);
             if (isSettledPetal > 0.5) {
                 float3 petalBedColor = isSakura
-                    ? mix(float3(0.76, 0.28, 0.50), float3(1.00, 0.72, 0.85), gNoise * groundShimmer)
-                    : mix(float3(0.68, 0.45, 0.12), float3(0.98, 0.84, 0.36), gNoise * groundShimmer);
+                    ? mix(float3(0.76, 0.28, 0.50), float3(1.00, 0.72, 0.85), gNoise * groundPulse)
+                    : mix(float3(0.68, 0.45, 0.12), float3(0.98, 0.84, 0.36), gNoise * groundPulse);
                 outRGB = applyPresetColorMode(petalBedColor, clamp(0.45 + gNoise * 0.45, 0.0, 1.0), uniforms);
                 // Scattered settled petals: '.', ',', '*', 'o'
                 float pick = hash21(float2(gid) + 11.4);

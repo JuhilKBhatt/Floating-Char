@@ -49,6 +49,18 @@ cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$EXECUTABLE_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$EXECUTABLE_NAME"
 cp "$SHADER_PATH" "$APP_BUNDLE/Contents/Resources/ASCIIShader.metal"
 
+for ASSET in anime_open.png anime_closed.png; do
+    ASSET_PATH="$RESOURCE_BUNDLE/$ASSET"
+    if [[ ! -f "$ASSET_PATH" ]]; then
+        ASSET_PATH="$RESOURCE_BUNDLE/Contents/Resources/$ASSET"
+    fi
+    if [[ ! -f "$ASSET_PATH" ]]; then
+        echo "error: Missing bundled resource $ASSET in $RESOURCE_BUNDLE" >&2
+        exit 1
+    fi
+    cp "$ASSET_PATH" "$APP_BUNDLE/Contents/Resources/$ASSET"
+done
+
 echo "==> Generating AppIcon.icns from vector BrandLogo motif..."
 swift - <<'SWIFT' "$ICON_BASE_PNG"
 import AppKit

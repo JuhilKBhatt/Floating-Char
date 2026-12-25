@@ -279,7 +279,7 @@ struct FloatingCharCoreTests {
     func highRefreshBrightnessAndSpanLayout() throws {
         #expect(ASCIIVisualConfig.fpsRange == 1...120)
         #expect(ASCIIVisualConfig.brightnessRange == -1.0...1.5)
-        #expect(AppVersion.marketing == "1.10.1")
+        #expect(AppVersion.marketing == "1.11.0")
         #expect(ASCIIVisualConfig.defaultMaxFPS == 30)
         #expect(ASCIIVisualConfig().maskMode == .subjectOnly)
         #expect(ASCIIMaskMode.full.shaderCode == 0)
@@ -399,13 +399,19 @@ struct FloatingCharCoreTests {
         #expect(legacy.subjectBackdrop == 0.84)
     }
 
-    @Test("BuiltInWallpaperPreset ramp indices and PlaybackGovernor lifecycle for .preset")
+    @Test("BuiltInWallpaperPreset ramp indices, blink curve, and PlaybackGovernor lifecycle for .preset")
     func builtInPresetsAndGovernor() {
-        #expect(BuiltInWallpaperPreset.allCases.count == 4)
+        #expect(BuiltInWallpaperPreset.allCases == [.sakuraTree, .animeGirl, .aurora, .hondaFireblade])
         #expect(BuiltInWallpaperPreset.sakuraTree.shaderID == 0)
-        #expect(BuiltInWallpaperPreset.autumnGinkgo.shaderID == 1)
-        #expect(BuiltInWallpaperPreset.midnightAurora.shaderID == 2)
-        #expect(BuiltInWallpaperPreset.digitalRain.shaderID == 3)
+        #expect(BuiltInWallpaperPreset.animeGirl.shaderID == 1)
+        #expect(BuiltInWallpaperPreset.aurora.shaderID == 2)
+        #expect(BuiltInWallpaperPreset.hondaFireblade.shaderID == 3)
+
+        // Verify deterministic natural blink cycle (open at t=1.0s, closed at t=3.65s).
+        #expect(BuiltInWallpaperPreset.animeBlinkClosedFactor(at: 1.0) == 0.0)
+        #expect(BuiltInWallpaperPreset.animeBlinkClosedFactor(at: 3.65) > 0.9)
+        // Verify double-blink occurs on 3rd cycle (cycleIndex = 2, t ≈ 2 * 3.8 + 3.26 = 10.86s).
+        #expect(BuiltInWallpaperPreset.animeBlinkClosedFactor(at: 2 * 3.8 + 3.26) > 0.9)
 
         let ramp = BuiltInWallpaperPreset.proceduralGlyphRamp
         #expect(ramp.count == 56)

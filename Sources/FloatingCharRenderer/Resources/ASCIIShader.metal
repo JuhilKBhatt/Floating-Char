@@ -494,6 +494,8 @@ fragment float4 asciiFragment(
     float2 viewport = max(uniforms.viewportSize, float2(1.0, 1.0));
     float2 cellPos = (in.uv * viewport) / max(uniforms.cellSize, float2(1.0, 1.0));
     uint2 cellCoord = uint2(clamp(floor(cellPos), float2(0.0), float2(float(cellColorGrid.get_width() - 1), float(cellColorGrid.get_height() - 1))));
+    float2 dUVdx = dfdx(cellPos);
+    float2 dUVdy = dfdy(cellPos);
     float2 localUV = fract(cellPos);
 
     half4 meta = cellMetaGrid.read(cellCoord);
@@ -509,7 +511,7 @@ fragment float4 asciiFragment(
 
     half4 cellColor = cellColorGrid.read(cellCoord);
     uint glyphIndex = uint(max(0.0h, round(cellColor.a)));
-    half glyphAlpha = glyphAtlas.sample(glyphSampler, localUV, glyphIndex).r;
+    half glyphAlpha = glyphAtlas.sample(glyphSampler, localUV, glyphIndex, gradient2d(dUVdx, dUVdy)).r;
 
     if (params.maskMode != 0u && params.hasMask != 0u) {
         half3 rawBg = sourceTexture.sample(sourceSampler, pixelSourceUV).rgb;
@@ -541,6 +543,8 @@ fragment float4 asciiFragmentNV12(
     float2 viewport = max(uniforms.viewportSize, float2(1.0, 1.0));
     float2 cellPos = (in.uv * viewport) / max(uniforms.cellSize, float2(1.0, 1.0));
     uint2 cellCoord = uint2(clamp(floor(cellPos), float2(0.0), float2(float(cellColorGrid.get_width() - 1), float(cellColorGrid.get_height() - 1))));
+    float2 dUVdx = dfdx(cellPos);
+    float2 dUVdy = dfdy(cellPos);
     float2 localUV = fract(cellPos);
 
     half4 meta = cellMetaGrid.read(cellCoord);
@@ -556,7 +560,7 @@ fragment float4 asciiFragmentNV12(
 
     half4 cellColor = cellColorGrid.read(cellCoord);
     uint glyphIndex = uint(max(0.0h, round(cellColor.a)));
-    half glyphAlpha = glyphAtlas.sample(glyphSampler, localUV, glyphIndex).r;
+    half glyphAlpha = glyphAtlas.sample(glyphSampler, localUV, glyphIndex, gradient2d(dUVdx, dUVdy)).r;
 
     if (params.maskMode != 0u && params.hasMask != 0u) {
         half3 rawBg = sampleNV12Half(sourceY, sourceCbCr, sourceSampler, pixelSourceUV, sliceIndex);
@@ -587,6 +591,8 @@ fragment float4 asciiFragmentArray(
     float2 viewport = max(uniforms.viewportSize, float2(1.0, 1.0));
     float2 cellPos = (in.uv * viewport) / max(uniforms.cellSize, float2(1.0, 1.0));
     uint2 cellCoord = uint2(clamp(floor(cellPos), float2(0.0), float2(float(cellColorGrid.get_width() - 1), float(cellColorGrid.get_height() - 1))));
+    float2 dUVdx = dfdx(cellPos);
+    float2 dUVdy = dfdy(cellPos);
     float2 localUV = fract(cellPos);
 
     half4 meta = cellMetaGrid.read(cellCoord);
@@ -602,7 +608,7 @@ fragment float4 asciiFragmentArray(
 
     half4 cellColor = cellColorGrid.read(cellCoord);
     uint glyphIndex = uint(max(0.0h, round(cellColor.a)));
-    half glyphAlpha = glyphAtlas.sample(glyphSampler, localUV, glyphIndex).r;
+    half glyphAlpha = glyphAtlas.sample(glyphSampler, localUV, glyphIndex, gradient2d(dUVdx, dUVdy)).r;
 
     if (params.maskMode != 0u && params.hasMask != 0u) {
         half3 rawBg = sourceArray.sample(sourceSampler, pixelSourceUV, sliceIndex).rgb;
@@ -1262,6 +1268,8 @@ fragment float4 asciiFragmentProcedural(
     float2 viewport = max(uniforms.viewportSize, float2(1.0, 1.0));
     float2 cellPos = (in.uv * viewport) / max(uniforms.cellSize, float2(1.0, 1.0));
     uint2 cellCoord = uint2(clamp(floor(cellPos), float2(0.0), float2(float(cellColorGrid.get_width() - 1), float(cellColorGrid.get_height() - 1))));
+    float2 dUVdx = dfdx(cellPos);
+    float2 dUVdy = dfdy(cellPos);
     float2 localUV = fract(cellPos);
 
     half4 meta = cellMetaGrid.read(cellCoord);
@@ -1271,7 +1279,7 @@ fragment float4 asciiFragmentProcedural(
         return float4(float3(meta.rgb), 1.0);
     }
 
-    half glyphAlpha = glyphAtlas.sample(glyphSampler, localUV, glyphIndex).r;
+    half glyphAlpha = glyphAtlas.sample(glyphSampler, localUV, glyphIndex, gradient2d(dUVdx, dUVdy)).r;
     if (glyphAlpha <= 0.004h) {
         return float4(float3(meta.rgb), 1.0);
     }

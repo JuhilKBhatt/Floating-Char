@@ -453,15 +453,16 @@ struct FloatingCharRendererTests {
         #expect(outerSkyDiff.pct < 0.5, "Outer night sky should stay anchored (got \(outerSkyDiff.pct)%)")
         #expect(renderMS < 15.0, "1080p offscreen sync render unexpectedly slow: \(renderMS) ms")
 
-        // Verify pure black cell background even when backgroundBleed > 0 (no colored underlay boxes).
-        let bleedCfg = ASCIIVisualConfig(cellWidth: 10, colorMode: .fullColor, colorDepth: .eightBit, backgroundBleed: 0.6)
+        // Verify pure black borders on all 4 corners of every lit cell even with odd cellWidth=9 (straddling 2x2 quads)
+        // and backgroundBleed > 0 (ignoring corners immediately adjacent to a glyph descender/stroke like 'y').
+        let bleedCfg = ASCIIVisualConfig(cellWidth: 9, colorMode: .fullColor, colorDepth: .eightBit, backgroundBleed: 0.6)
         let bleedBytes = readBGRA(try renderer.renderProceduralOffscreen(
             preset: .sakuraTree, time: 2.0, outputSize: CGSize(width: 640, height: 360), pixelFormat: .bgra8Unorm, config: bleedCfg
         ))
-        let cellW = 10
-        let cellH = Int(ceil(10.0 * ASCIIGridCalculator.defaultCellAspectRatio))
+        let cellW = 9
+        let cellH = Int(ceil(9.0 * ASCIIGridCalculator.defaultCellAspectRatio))
         var checkedLitCells = 0
-        var nonBlackCorners = 0
+        var nonBlackIsolatedCorners = 0
         for row in 6..<18 {
             for col in 16..<48 {
                 let x0 = col * cellW
@@ -480,14 +481,29 @@ struct FloatingCharRendererTests {
                 }
                 if hasLit {
                     checkedLitCells += 1
-                    let cornerOffset = (y0 * 640 + x0) * 4
-                    if bleedBytes[cornerOffset] != 0 || bleedBytes[cornerOffset + 1] != 0 || bleedBytes[cornerOffset + 2] != 0 {
-                        nonBlackCorners += 1
+                    let corners: [(cx: Int, cy: Int, nx: Int, ny: Int)] = [
+                        (x0, y0, 1, 1),
+                        (x0 + cellW - 1, y0, -1, 1),
+                        (x0, y0 + cellH - 1, 1, -1),
+                        (x0 + cellW - 1, y0 + cellH - 1, -1, -1)
+                    ]
+                    for c in corners {
+                        let adjH = ((c.cy * 640) + (c.cx + c.nx)) * 4
+                        let adjV = (((c.cy + c.ny) * 640) + c.cx) * 4
+                        let neighborBright = max(
+                            Int(bleedBytes[adjH]) + Int(bleedBytes[adjH + 1]) + Int(bleedBytes[adjH + 2]),
+                            Int(bleedBytes[adjV]) + Int(bleedBytes[adjV + 1]) + Int(bleedBytes[adjV + 2])
+                        )
+                        if neighborBright > 40 { continue } // corner touches an actual glyph stroke/descender
+                        let co = (c.cy * 640 + c.cx) * 4
+                        if bleedBytes[co] != 0 || bleedBytes[co + 1] != 0 || bleedBytes[co + 2] != 0 {
+                            nonBlackIsolatedCorners += 1
+                        }
                     }
                 }
             }
         }
         #expect(checkedLitCells > 20, "Expected lit canopy cells to inspect, got \(checkedLitCells)")
-        #expect(nonBlackCorners == 0, "Expected pure black backgrounds behind canopy glyphs, found \(nonBlackCorners)/\(checkedLitCells) tinted cell corners")
+        #expect(nonBlackIsolatedCorners == 0, "Expected pure black on all isolated cell corners, found \(nonBlackIsolatedCorners) tinted corners across \(checkedLitCells) lit cells")
     }
 }

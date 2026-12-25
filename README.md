@@ -49,15 +49,15 @@ Built with **Swift 6**, **Metal**, **SwiftUI**, and **AppKit** — zero external
 
 Measured in release mode on Apple Silicon with a dual-display setup (`3440×1440` + `1540×720`) using `TASK_VM_INFO.phys_footprint` (matching macOS Activity Monitor):
 
-| Scenario | RAM Bank (`NV12` `type2DArray`) | Total Process RAM |
+| Scenario | RAM Bank / Pipeline | Total Process RAM |
 | :--- | :--- | :--- |
 | Baseline (`NSApp` + renderer + 2 windows) | — | **10.3 MB** |
 | Static 4K photo (`DeadBeauty.jpg`, 2 displays) | `1600×900` | **70.3 MB** |
-| `Dreamy #pitstop.mov` (720p30, 22s) @ `48M` default | `42.9 MB` (`662f @ 384×118`) | **140.1 MB** |
-| `lost-signal-moewalls-com.mp4` (4K60, 25s) @ `48M` default | `33.5 MB` (`746f @ 320×98`) | **145.7 MB** |
-| `lost-signal-moewalls-com.mp4` (4K60, 25s) @ `64M` max | `48.4 MB` (`746f @ 384×118`) | **146.7 MB** |
+| Built-in presets (`Sakura`, `Anime`, `Aurora`, `Fireblade`) | Live GPU (`1.19–1.40 ms/frame` @ `1080p`, `#000000` bg) | **< 40 MB** |
+| Short HD/4K loops (`8–12s`, `64–96M` isotropic NV12) | `>= 640×360` square pixels (zero vertical squash) | **< 200 MB** |
+| Long HD/4K videos (`> budget` at `>= 640×360`) | Automatic full-res zero-copy `VideoFrameProvider` fallback | **< 200 MB** |
 
-During steady-state video replay (`2560×1440` 10-bit Display P3 @ `30 FPS`, `cellWidth = 7.0`), GPU frame time measured **0.55–0.68 ms/frame** with single-core CPU around **1.7–2.5%** and **zero active video decoder process** (`VTDecoderXPCService` shut down).
+> Built-in presets render directly on pure `#000000` black with zero colored cell underlays and explicit `gradient2d(dfdx, dfdy)` mipmap sampling (zero cell-boundary seams). During steady-state video replay (`2560×1440` 10-bit Display P3 @ `30 FPS`, `cellWidth = 7.0`), GPU frame time measured **0.55–0.68 ms/frame** with single-core CPU around **1.7–2.5%**.
 
 ---
 
@@ -82,9 +82,11 @@ flowchart TD
 ```text
 Package.swift                          # Swift 6 / macOS 14+ manifest (zero external deps)
 Sources/
-  FloatingCharCore/                    # Pure ASCII math, ramps, RAM planner, PlaybackGovernor
-  FloatingCharRenderer/                # CoreText glyph atlas, two-pass Metal shader, ASCIIRenderer
-    Resources/ASCIIShader.metal        # Compute + FP16 fragment shaders (2D, NV12, RGBA array)
+  FloatingCharCore/                    # Pure ASCII math, ramps, BuiltInWallpaperPreset, RAM planner, PlaybackGovernor
+  FloatingCharRenderer/                # CoreText glyph atlas, ASCIIRenderer, Fireblade3DRenderer (3D CBR1000RR-R)
+    Resources/ASCIIShader.metal        # Two-pass ASCII, procedural presets & 3D Fireblade shaders
+    Resources/anime_open.png           # Pixel-aligned blinking Anime Girl portrait (open eyes, #000000 bg)
+    Resources/anime_closed.png         # Pixel-aligned blinking Anime Girl portrait (closed eyes, #000000 bg)
   FloatingCharMedia/                   # StaticPhotoLoader, MediaPreEncoder, VideoFrameProvider, GIFDecodeActor
   FloatingCharShell/                   # DesktopWindowController, LockScreenWallpaperSync, LaunchAtLoginManager,
                                        # SystemMonitor, PerformanceMonitor, WallpaperCoordinator, SwiftUI views
@@ -109,7 +111,7 @@ docs/                                  # Shared engineering journal & architectu
 
 ## Download & Install (`.dmg`)
 
-1. Download **`Floating-Char-1.7.0.dmg`** from [GitHub Releases](https://github.com/JuhilKBhatt/Floating-Char/releases).
+1. Download **`Floating-Char-1.11.1.dmg`** from [GitHub Releases](https://github.com/JuhilKBhatt/Floating-Char/releases).
 2. Open the `.dmg` and drag **Floating-Char.app** into **Applications**.
 3. Launch **Floating-Char** from Applications (appears in the top menu bar).
 
@@ -124,7 +126,7 @@ docs/                                  # Shared engineering journal & architectu
 git clone https://github.com/JuhilKBhatt/Floating-Char.git
 cd Floating-Char
 
-# Build and run the full automated test suite (42 tests)
+# Build and run the full automated test suite (58 tests)
 swift build && swift test
 
 # Run the menu bar desktop wallpaper app directly

@@ -9,14 +9,21 @@ import QuartzCore
 /// Per-display render payload supporting Mirror, Span (overlap), Separate wallpapers,
 /// and compact `type2DArray` NV12/RGBA8 RAM frame banks.
 public struct DisplayDrawPayload {
-    public let sourceTexture: MTLTexture
-    public let chromaTexture: MTLTexture?
-    public let sliceIndex: Int
-    public let sourceDisplaySize: CGSize?
-    public let maskTexture: MTLTexture?
-    public let maskSliceIndex: Int
-    public let maskSliceIndex1: Int
-    public let maskBlend: Float
+    public enum Source {
+        case media(
+            sourceTexture: MTLTexture,
+            chromaTexture: MTLTexture?,
+            sliceIndex: Int,
+            sourceDisplaySize: CGSize?,
+            maskTexture: MTLTexture?,
+            maskSliceIndex: Int,
+            maskSliceIndex1: Int,
+            maskBlend: Float
+        )
+        case preset(BuiltInWallpaperPreset, time: Double)
+    }
+
+    public let source: Source
     public let viewportRegion: ViewportRegion
     public let framingViewportSize: CGSize?
 
@@ -32,14 +39,27 @@ public struct DisplayDrawPayload {
         viewportRegion: ViewportRegion = .full,
         framingViewportSize: CGSize? = nil
     ) {
-        self.sourceTexture = sourceTexture
-        self.chromaTexture = chromaTexture
-        self.sliceIndex = sliceIndex
-        self.sourceDisplaySize = sourceDisplaySize
-        self.maskTexture = maskTexture
-        self.maskSliceIndex = maskSliceIndex
-        self.maskSliceIndex1 = maskSliceIndex1 ?? maskSliceIndex
-        self.maskBlend = maskBlend
+        self.source = .media(
+            sourceTexture: sourceTexture,
+            chromaTexture: chromaTexture,
+            sliceIndex: sliceIndex,
+            sourceDisplaySize: sourceDisplaySize,
+            maskTexture: maskTexture,
+            maskSliceIndex: maskSliceIndex,
+            maskSliceIndex1: maskSliceIndex1 ?? maskSliceIndex,
+            maskBlend: maskBlend
+        )
+        self.viewportRegion = viewportRegion
+        self.framingViewportSize = framingViewportSize
+    }
+
+    public init(
+        preset: BuiltInWallpaperPreset,
+        time: Double,
+        viewportRegion: ViewportRegion = .full,
+        framingViewportSize: CGSize? = nil
+    ) {
+        self.source = .preset(preset, time: time)
         self.viewportRegion = viewportRegion
         self.framingViewportSize = framingViewportSize
     }
@@ -427,32 +447,54 @@ public final class DesktopWindowController: NSObject {
                 lastPresentedTextures[displayID] = drawable.texture
             }
             do {
-                try renderer.render(
-                    sourceTexture: payload.sourceTexture,
-                    chromaTexture: payload.chromaTexture,
-                    sliceIndex: payload.sliceIndex,
-                    sourceDisplaySize: payload.sourceDisplaySize,
-                    maskTexture: payload.maskTexture,
-                    maskSliceIndex: payload.maskSliceIndex,
-                    maskSliceIndex1: payload.maskSliceIndex1,
-                    maskBlend: payload.maskBlend,
-                    renderPassDescriptor: passDescriptor,
-                    drawable: drawable,
-                    viewportSize: entry.metalView.metalLayer.drawableSize,
-                    backingScaleFactor: entry.spec.backingScaleFactor,
-                    outputPixelFormat: targetFormat,
-                    viewportRegion: payload.viewportRegion,
-                    framingViewportSize: payload.framingViewportSize,
-                    config: config,
-                    waitUntilCompleted: waitUntilCompleted,
-                    completion: { [weak self] gpuMS in
-                        if box.recordCompleted(gpuMS: gpuMS) {
-                            Task { @MainActor [weak self] in
-                                self?.flushPendingDrawIfNeeded()
-                            }
+                let onComplete: @Sendable (Double) -> Void = { [weak self] gpuMS in
+                    if box.recordCompleted(gpuMS: gpuMS) {
+                        Task { @MainActor [weak self] in
+                            self?.flushPendingDrawIfNeeded()
                         }
                     }
-                )
+                }
+                switch payload.source {
+                case let .media(
+                    sourceTexture, chromaTexture, sliceIndex, sourceDisplaySize,
+                    maskTexture, maskSliceIndex, maskSliceIndex1, maskBlend
+                ):
+                    try renderer.render(
+                        sourceTexture: sourceTexture,
+                        chromaTexture: chromaTexture,
+                        sliceIndex: sliceIndex,
+                        sourceDisplaySize: sourceDisplaySize,
+                        maskTexture: maskTexture,
+                        maskSliceIndex: maskSliceIndex,
+                        maskSliceIndex1: maskSliceIndex1,
+                        maskBlend: maskBlend,
+                        renderPassDescriptor: passDescriptor,
+                        drawable: drawable,
+                        viewportSize: entry.metalView.metalLayer.drawableSize,
+                        backingScaleFactor: entry.spec.backingScaleFactor,
+                        outputPixelFormat: targetFormat,
+                        viewportRegion: payload.viewportRegion,
+                        framingViewportSize: payload.framingViewportSize,
+                        config: config,
+                        waitUntilCompleted: waitUntilCompleted,
+                        completion: onComplete
+                    )
+                case let .preset(preset, time):
+                    try renderer.renderProcedural(
+                        preset: preset,
+                        time: time,
+                        renderPassDescriptor: passDescriptor,
+                        drawable: drawable,
+                        viewportSize: entry.metalView.metalLayer.drawableSize,
+                        backingScaleFactor: entry.spec.backingScaleFactor,
+                        outputPixelFormat: targetFormat,
+                        viewportRegion: payload.viewportRegion,
+                        framingViewportSize: payload.framingViewportSize,
+                        config: config,
+                        waitUntilCompleted: waitUntilCompleted,
+                        completion: onComplete
+                    )
+                }
             } catch {
                 box.recordSubmitFailure()
                 FCLog.error("Renderer", "render() failed on display \(displayID): \(error.localizedDescription)")

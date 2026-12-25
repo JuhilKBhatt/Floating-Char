@@ -344,4 +344,58 @@ struct FloatingCharRendererTests {
         }
         #expect(sumR / n > 100.0)
     }
+
+    @Test("ProceduralParams stride is 32 bytes and all built-in presets render & animate cleanly")
+    func proceduralPresetsRenderAndAnimate() throws {
+        #expect(MemoryLayout<ASCIIRenderer.ProceduralParams>.stride == 32)
+        #expect(MemoryLayout<ASCIIUniforms>.stride == 112)
+        #expect(MemoryLayout<ASCIIRenderer.SourceMaskParams>.stride == 32)
+
+        let renderer = try ASCIIRenderer()
+        let cfg = ASCIIVisualConfig(cellWidth: 8, colorMode: .fullColor, colorDepth: .eightBit)
+        let size = CGSize(width: 640, height: 360)
+
+        for preset in BuiltInWallpaperPreset.allCases {
+            let frame0 = readBGRA(try renderer.renderProceduralOffscreen(
+                preset: preset,
+                time: 0.0,
+                outputSize: size,
+                pixelFormat: .bgra8Unorm,
+                config: cfg
+            ))
+            let frame1 = readBGRA(try renderer.renderProceduralOffscreen(
+                preset: preset,
+                time: 3.0,
+                outputSize: size,
+                pixelFormat: .bgra8Unorm,
+                config: cfg
+            ))
+
+            var litPixels = 0
+            var diffPixels = 0
+            var pinkPixels = 0
+            let totalPixels = 640 * 360
+            for i in 0..<totalPixels {
+                let o = i * 4
+                let b = Int(frame0[o])
+                let g = Int(frame0[o + 1])
+                let r = Int(frame0[o + 2])
+                if r + g + b > 30 {
+                    litPixels += 1
+                    if r > g + 25 && b > g + 10 {
+                        pinkPixels += 1
+                    }
+                }
+                if abs(b - Int(frame1[o])) + abs(g - Int(frame1[o + 1])) + abs(r - Int(frame1[o + 2])) > 12 {
+                    diffPixels += 1
+                }
+            }
+
+            #expect(litPixels > 500, "Preset \(preset.rawValue) rendered too few lit pixels: \(litPixels)")
+            #expect(diffPixels > 100, "Preset \(preset.rawValue) did not animate between t=0 and t=3 (diff=\(diffPixels))")
+            if preset == .sakuraTree {
+                #expect(pinkPixels > 200, "Sakura Tree should feature dominant pink blossom pixels, got \(pinkPixels)")
+            }
+        }
+    }
 }

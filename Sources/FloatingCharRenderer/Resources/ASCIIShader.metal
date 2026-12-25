@@ -616,3 +616,658 @@ fragment float4 asciiFragmentArray(
     }
     return float4(float3(mix(meta.rgb, cellColor.rgb, glyphAlpha)), 1.0);
 }
+
+// MARK: - Procedural Built-In Preset Wallpapers (0 MB media RAM, pure GPU)
+
+struct ProceduralParams {
+    uint presetID;        // 0=sakuraTree, 1=autumnGinkgo, 2=midnightAurora, 3=digitalRain
+    float time;           // elapsed animation seconds
+    float aspect;         // framingViewportWidth / framingViewportHeight
+    float reserved0;
+    float4 reserved1;
+};
+
+// Fixed glyph index ranges matching BuiltInWallpaperPreset.proceduralGlyphRamp (56 chars):
+//   0:      ' ' (empty)
+//   1..10:  |/\\:;!irvx        (bark & directional branches)
+//   11..32: .,'~-+*coeasunyYVX08%@ (foliage & blossom density, airy -> dense)
+//   33..42: .,'*~+ovyx         (falling petals & stars)
+//   43..52: -_~=.,/\\*o        (ground horizon & settled petals)
+//   53..55: #1:                (rain & accents)
+
+static inline float hash21(float2 p) {
+    p = fract(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+static inline float2 hash22(float2 p) {
+    float3 p3 = fract(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+static inline float valueNoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + float2(1.0, 0.0));
+    float c = hash21(i + float2(0.0, 1.0));
+    float d = hash21(i + float2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+static inline float fbm2D(float2 p) {
+    float sum = 0.0;
+    float amp = 0.5;
+    float2 shift = float2(37.2, 17.9);
+    for (int i = 0; i < 4; ++i) {
+        sum += amp * valueNoise(p);
+        p = p * 2.03 + shift;
+        amp *= 0.5;
+    }
+    return sum;
+}
+
+static inline float sdSegment(float2 p, float2 a, float2 b, thread float& tOut) {
+    float2 pa = p - a;
+    float2 ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+    tOut = h;
+    return length(pa - ba * h);
+}
+
+static inline float3 applyPresetColorMode(
+    float3 baseColor,
+    float luma,
+    constant ASCIIUniforms& uniforms
+) {
+    float t = clamp(luma, 0.0, 1.0);
+    float toned = clamp((t - 0.5) * uniforms.contrast + 0.5 + uniforms.brightness * 0.45, 0.0, 1.0);
+    if (uniforms.gamma > 0.0) {
+        toned = pow(toned, 1.0 / uniforms.gamma);
+    }
+    float exposureGain = max(0.15, 1.0 + uniforms.brightness * 0.65);
+
+    float3 outColor;
+    switch (uniforms.colorMode) {
+        case 0u: // monochrome
+            outColor = float3(toned);
+            break;
+        case 1u: // tinted
+            outColor = uniforms.tintColor.rgb * max(0.18, toned);
+            break;
+        case 3u: // inverted
+            outColor = uniforms.tintColor.rgb * max(0.18, 1.0 - toned);
+            break;
+        case 4u: // palette
+            outColor = samplePalette(uniforms.paletteID, toned);
+            break;
+        default: { // fullColor (preserve signature preset palette + saturation/contrast)
+            float cLuma = luma709(baseColor);
+            float3 sat = max(mix(float3(cLuma), baseColor, uniforms.saturation), float3(0.0));
+            float contrastFactor = max(0.35, uniforms.contrast);
+            outColor = clamp((sat - 0.5) * mix(1.0, contrastFactor, 0.45) + 0.5 + uniforms.brightness * 0.20, 0.0, 1.6);
+            break;
+        }
+    }
+    return clamp(outColor * exposureGain, 0.0, 2.0);
+}
+
+static inline float pickBarkGlyph(float2 a, float2 b, float randVal) {
+    float2 dir = normalize(b - a + float2(1e-5, -1e-5));
+    float slope = dir.x / max(abs(dir.y), 0.12);
+    if (randVal > 0.90) { return 10.0; }       // 'x' knot/bark cross
+    if (randVal > 0.80) { return 9.0; }        // 'v' grain
+    if (randVal > 0.72) { return 8.0; }        // 'r' fork hint
+    if (slope > 0.42) { return (randVal > 0.35) ? 2.0 : 8.0; }   // '/' leaning right
+    if (slope < -0.42) { return (randVal > 0.35) ? 3.0 : 9.0; }  // '\\' leaning left
+    if (randVal > 0.50) { return 1.0; }        // '|'
+    if (randVal > 0.28) { return 4.0; }        // ':'
+    if (randVal > 0.14) { return 7.0; }        // 'i'
+    return 6.0;                                // '!'
+}
+
+static inline float testBranch(
+    float2 p,
+    float2 a,
+    float2 b,
+    float rStart,
+    float rEnd,
+    thread float& bestEdge,
+    thread float2& bestA,
+    thread float2& bestB,
+    thread float& bestT
+) {
+    float t = 0.0;
+    float d = sdSegment(p, a, b, t);
+    float radius = mix(rStart, rEnd, t);
+    float score = radius - d;
+    if (score > bestEdge) {
+        bestEdge = score;
+        bestA = a;
+        bestB = b;
+        bestT = t;
+    }
+    return score;
+}
+
+static inline void evalLobe(
+    float2 p,
+    float2 center,
+    float2 radii,
+    float angle,
+    float swayOffset,
+    float time,
+    float phase,
+    float weight,
+    thread float& density,
+    thread float& shadeAccum,
+    thread float& weightAccum
+) {
+    float localFlutter = swayOffset + 0.005 * sin(time * 1.9 + phase) * (0.4 + 0.6 * p.y);
+    float2 q = p - (center + float2(localFlutter, 0.003 * cos(time * 1.3 + phase)));
+    float ca = cos(angle);
+    float sa = sin(angle);
+    float2 r = float2(q.x * ca - q.y * sa, q.x * sa + q.y * ca) / radii;
+    float dist2 = dot(r, r);
+    if (dist2 < 1.35) {
+        float val = clamp(1.0 - dist2, 0.0, 1.0) * weight;
+        if (val > density) {
+            density = val;
+        }
+        // Soft volumetric overlap + upper-left sunlit cue per lobe
+        float lobeShade = clamp(0.56 - r.y * 0.34 - r.x * 0.18 + val * 0.22, 0.05, 1.0);
+        shadeAccum += lobeShade * val;
+        weightAccum += val;
+    }
+}
+
+static inline void evaluateTreePreset(
+    uint2 gid,
+    float2 globalUV,
+    float aspect,
+    float time,
+    bool isSakura,
+    constant ASCIIUniforms& uniforms,
+    thread float3& outRGB,
+    thread float& outGlyph,
+    thread float& outUnderlayScale
+) {
+    float px = (globalUV.x - 0.5) * clamp(aspect, 1.0, 2.2);
+    float py = globalUV.y;
+    float2 p = float2(px, py);
+
+    // Multi-harmonic gentle breeze anchored at the trunk base (py = 0.87).
+    float windBase = 0.019 * sin(time * 0.88)
+                   + 0.009 * sin(time * 2.05 + 1.1)
+                   + 0.004 * cos(time * 0.42);
+    float groundY = 0.875;
+    float swayHeight = pow(clamp((groundY - py) / 0.72, 0.0, 1.0), 1.55);
+    float sway = windBase * swayHeight;
+
+    float cellSeed = hash21(float2(gid) + 0.17);
+    float shimmer = 0.88 + 0.12 * sin(time * 2.3 + cellSeed * 18.85);
+
+    outRGB = uniforms.backgroundColor.rgb;
+    outGlyph = 0.0;
+    outUnderlayScale = 0.0;
+
+    // ---- 1. Organic Trunk & Spreading Boughs ----
+    float2 basePos = float2(0.0, groundY);
+    float2 trunkMid = float2(isSakura ? -0.014 : -0.005, 0.70) + float2(windBase * 0.08, 0.0);
+    float2 trunkTop = float2(isSakura ? 0.008 : 0.002, isSakura ? 0.54 : 0.52) + float2(windBase * 0.24, 0.0);
+
+    float2 swMid = float2(windBase * 0.45, 0.0);
+    float2 swHigh = float2(windBase * 0.82, 0.0);
+    float2 swTip = float2(windBase * 1.12, 0.0);
+
+    float bestEdge = -10.0;
+    float2 bestA = basePos;
+    float2 bestB = trunkMid;
+    float bestT = 0.0;
+
+    // Root flare at base
+    testBranch(p, float2(-0.088, groundY + 0.018), float2(-0.024, groundY - 0.028), 0.013, 0.022, bestEdge, bestA, bestB, bestT);
+    testBranch(p, float2( 0.092, groundY + 0.016), float2( 0.024, groundY - 0.028), 0.013, 0.022, bestEdge, bestA, bestB, bestT);
+    testBranch(p, float2(-0.048, groundY + 0.022), float2(-0.010, groundY - 0.045), 0.016, 0.028, bestEdge, bestA, bestB, bestT);
+    testBranch(p, float2( 0.052, groundY + 0.022), float2( 0.012, groundY - 0.045), 0.016, 0.028, bestEdge, bestA, bestB, bestT);
+
+    // Main sinuous trunk
+    float trunkBaseR = isSakura ? 0.050 : 0.044;
+    testBranch(p, basePos, trunkMid, trunkBaseR, 0.035, bestEdge, bestA, bestB, bestT);
+    testBranch(p, trunkMid, trunkTop, 0.035, 0.025, bestEdge, bestA, bestB, bestT);
+
+    if (isSakura) {
+        // Wide, gracefully arched cherry-blossom boughs
+        float2 forkL = float2(-0.155, 0.445) + swMid;
+        float2 forkR = float2( 0.165, 0.435) + swMid;
+        float2 forkC = float2(-0.012, 0.375) + swMid * 1.15;
+
+        testBranch(p, trunkTop, forkL, 0.023, 0.014, bestEdge, bestA, bestB, bestT);
+        testBranch(p, trunkTop, forkR, 0.022, 0.014, bestEdge, bestA, bestB, bestT);
+        testBranch(p, trunkTop, forkC, 0.018, 0.011, bestEdge, bestA, bestB, bestT);
+
+        // Secondary & weeping outer boughs reaching across canopy pockets
+        testBranch(p, forkL, float2(-0.335, 0.405) + swHigh, 0.013, 0.006, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkL, float2(-0.275, 0.305) + swHigh, 0.012, 0.006, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2(-0.335, 0.405) + swHigh, float2(-0.445, 0.468) + swTip, 0.007, 0.0035, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2(-0.275, 0.305) + swHigh, float2(-0.180, 0.228) + swTip, 0.007, 0.0035, bestEdge, bestA, bestB, bestT);
+
+        testBranch(p, forkR, float2( 0.340, 0.388) + swHigh, 0.013, 0.006, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkR, float2( 0.255, 0.278) + swHigh, 0.011, 0.0055, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2( 0.340, 0.388) + swHigh, float2( 0.450, 0.448) + swTip, 0.007, 0.0035, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2( 0.255, 0.278) + swHigh, float2( 0.150, 0.215) + swTip, 0.007, 0.0035, bestEdge, bestA, bestB, bestT);
+
+        testBranch(p, forkC, float2(-0.105, 0.242) + swTip, 0.010, 0.0045, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkC, float2( 0.090, 0.228) + swTip, 0.0095, 0.0045, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2(-0.012, 0.580) + swMid * 0.4, float2(-0.195, 0.500) + swHigh * 0.7, 0.011, 0.0045, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2( 0.008, 0.560) + swMid * 0.4, float2( 0.205, 0.490) + swHigh * 0.7, 0.011, 0.0045, bestEdge, bestA, bestB, bestT);
+    } else {
+        // Stately dome ginkgo branches (homage to reference video)
+        float2 forkL = float2(-0.125, 0.415) + swMid;
+        float2 forkR = float2( 0.130, 0.405) + swMid;
+        float2 forkC = float2( 0.000, 0.335) + swMid * 1.15;
+
+        testBranch(p, trunkTop, forkL, 0.022, 0.013, bestEdge, bestA, bestB, bestT);
+        testBranch(p, trunkTop, forkR, 0.022, 0.013, bestEdge, bestA, bestB, bestT);
+        testBranch(p, trunkTop, forkC, 0.018, 0.011, bestEdge, bestA, bestB, bestT);
+
+        testBranch(p, forkL, float2(-0.285, 0.355) + swHigh, 0.012, 0.0055, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkL, float2(-0.190, 0.250) + swHigh, 0.011, 0.005, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkR, float2( 0.290, 0.345) + swHigh, 0.012, 0.0055, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkR, float2( 0.200, 0.242) + swHigh, 0.011, 0.005, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkC, float2(-0.080, 0.195) + swTip, 0.010, 0.0045, bestEdge, bestA, bestB, bestT);
+        testBranch(p, forkC, float2( 0.088, 0.190) + swTip, 0.010, 0.0045, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2(-0.008, 0.570) + swMid * 0.4, float2(-0.195, 0.500) + swHigh * 0.7, 0.011, 0.0045, bestEdge, bestA, bestB, bestT);
+        testBranch(p, float2( 0.006, 0.558) + swMid * 0.4, float2( 0.200, 0.492) + swHigh * 0.7, 0.011, 0.0045, bestEdge, bestA, bestB, bestT);
+    }
+
+    float barkGrain = valueNoise(float2(px * 44.0, py * 18.0));
+    bool hasBark = (bestEdge > 0.0);
+    if (hasBark) {
+        float2 bDir = normalize(bestB - bestA + float2(1e-5, -1e-5));
+        float2 perp = float2(-bDir.y, bDir.x);
+        float side = clamp(dot(p - mix(bestA, bestB, bestT), perp) / 0.032, -1.0, 1.0);
+        float rimLight = clamp(0.58 - side * 0.36 + barkGrain * 0.22 - bestT * 0.10, 0.18, 1.0);
+        float3 barkShadow = isSakura ? float3(0.36, 0.18, 0.23) : float3(0.34, 0.22, 0.12);
+        float3 barkLit    = isSakura ? float3(0.74, 0.45, 0.49) : float3(0.70, 0.50, 0.26);
+        outRGB = applyPresetColorMode(mix(barkShadow, barkLit, rimLight), rimLight * 0.70, uniforms);
+        outGlyph = pickBarkGlyph(bestA, bestB, hash21(float2(gid) + 3.1));
+        outUnderlayScale = 0.08;
+    }
+
+    // ---- 2. Volumetric Canopy Clusters with Natural Sky Gaps ----
+    float density = 0.0;
+    float shadeAccum = 0.0;
+    float weightAccum = 0.0001;
+
+    if (isSakura) {
+        // Broad rounded Japanese cherry crown (no flat plateau or spike)
+        evalLobe(p, float2(-0.04, 0.175), float2(0.145, 0.082), -0.06, sway, time, 0.2, 0.94, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.09, 0.185), float2(0.128, 0.078),  0.14, sway, time, 1.4, 0.92, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.18, 0.215), float2(0.132, 0.084), -0.20, sway, time, 1.1, 0.92, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.21, 0.220), float2(0.125, 0.080),  0.22, sway, time, 2.0, 0.91, density, shadeAccum, weightAccum);
+        // Mid wide sweeping wings
+        evalLobe(p, float2(-0.29, 0.305), float2(0.148, 0.092), -0.24, sway, time, 2.9, 0.95, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.28, 0.295), float2(0.145, 0.090),  0.24, sway, time, 3.7, 0.94, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.09, 0.295), float2(0.125, 0.078),  0.08, sway, time, 4.4, 0.88, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.10, 0.305), float2(0.122, 0.076), -0.10, sway, time, 5.1, 0.87, density, shadeAccum, weightAccum);
+        // Outer cascading cherry blossom boughs
+        evalLobe(p, float2(-0.39, 0.395), float2(0.132, 0.088), -0.32, sway, time, 0.7, 0.93, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.39, 0.382), float2(0.136, 0.086),  0.30, sway, time, 1.6, 0.92, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.22, 0.415), float2(0.122, 0.078),  0.08, sway, time, 2.5, 0.86, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.23, 0.405), float2(0.126, 0.080), -0.10, sway, time, 3.3, 0.86, density, shadeAccum, weightAccum);
+        // Hanging weeping blossom tips framing the trunk
+        evalLobe(p, float2(-0.46, 0.485), float2(0.088, 0.072), -0.35, sway, time, 4.2, 0.82, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.46, 0.468), float2(0.092, 0.074),  0.34, sway, time, 5.6, 0.84, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.31, 0.505), float2(0.094, 0.064), -0.12, sway, time, 0.9, 0.80, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.32, 0.495), float2(0.096, 0.066),  0.14, sway, time, 2.3, 0.80, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.15, 0.515), float2(0.078, 0.052),  0.05, sway, time, 3.9, 0.72, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.17, 0.505), float2(0.082, 0.055), -0.05, sway, time, 4.8, 0.74, density, shadeAccum, weightAccum);
+        // Outer feathery edge puffs
+        evalLobe(p, float2(-0.50, 0.405), float2(0.068, 0.054), -0.22, sway, time, 3.1, 0.70, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.50, 0.388), float2(0.070, 0.056),  0.22, sway, time, 0.5, 0.72, density, shadeAccum, weightAccum);
+    } else {
+        // Stately layered dome canopy for Autumn Ginkgo
+        evalLobe(p, float2( 0.00, 0.165), float2(0.118, 0.084),  0.00, sway, time, 0.3, 0.95, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.12, 0.215), float2(0.132, 0.090), -0.15, sway, time, 1.2, 0.95, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.12, 0.215), float2(0.132, 0.090),  0.15, sway, time, 2.1, 0.95, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.24, 0.315), float2(0.140, 0.096), -0.20, sway, time, 3.0, 0.96, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.24, 0.315), float2(0.140, 0.096),  0.20, sway, time, 3.9, 0.96, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.00, 0.305), float2(0.142, 0.090),  0.02, sway, time, 4.7, 0.90, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.31, 0.425), float2(0.118, 0.088), -0.24, sway, time, 0.8, 0.90, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.31, 0.425), float2(0.118, 0.088),  0.24, sway, time, 1.7, 0.90, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.18, 0.460), float2(0.110, 0.080),  0.05, sway, time, 2.6, 0.86, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.18, 0.460), float2(0.110, 0.080), -0.05, sway, time, 3.4, 0.86, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.28, 0.540), float2(0.088, 0.068), -0.18, sway, time, 4.3, 0.78, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.28, 0.540), float2(0.088, 0.068),  0.18, sway, time, 5.2, 0.78, density, shadeAccum, weightAccum);
+        evalLobe(p, float2(-0.15, 0.550), float2(0.075, 0.055),  0.08, sway, time, 1.5, 0.72, density, shadeAccum, weightAccum);
+        evalLobe(p, float2( 0.15, 0.550), float2(0.075, 0.055), -0.08, sway, time, 2.9, 0.72, density, shadeAccum, weightAccum);
+    }
+
+    if (density > 0.04) {
+        // Carve crisp natural sky pockets and airy blossom edges using drifting FBM.
+        float2 noiseCoord = (p - float2(sway, 0.0)) * float2(10.8, 12.2) + float2(sin(time * 0.18) * 0.4, 0.0);
+        float cloud = fbm2D(noiseCoord);
+        float fineNoise = valueNoise(noiseCoord * 3.1 + float2(0.0, time * 0.15));
+
+        // Natural branch windows inside the crown so dark boughs peek through like the reference tree.
+        float forkWindow = 1.0 - 0.58 * exp(-dot((p - float2(0.0, 0.46)) / float2(0.11, 0.095), (p - float2(0.0, 0.46)) / float2(0.11, 0.095)));
+        float sideWinL = 1.0 - 0.42 * exp(-dot((p - float2(-0.17, 0.34)) / float2(0.07, 0.055), (p - float2(-0.17, 0.34)) / float2(0.07, 0.055)));
+        float sideWinR = 1.0 - 0.44 * exp(-dot((p - float2( 0.18, 0.32)) / float2(0.075, 0.055), (p - float2( 0.18, 0.32)) / float2(0.075, 0.055)));
+        float topWin = 1.0 - 0.32 * exp(-dot((p - float2(0.02, 0.25)) / float2(0.06, 0.045), (p - float2(0.02, 0.25)) / float2(0.06, 0.045)));
+        float windowMask = forkWindow * sideWinL * sideWinR * topWin;
+
+        float carved = density * windowMask - (1.0 - cloud) * 0.48 + (fineNoise - 0.5) * 0.16;
+        float pocketMask = smoothstep(0.24, 0.42, cloud);
+        float foliageAlpha = carved * pocketMask;
+
+        // Allow strong bark in front of wispy inner/lower foliage for crisp 3D depth.
+        bool barkInFront = hasBark && (py > 0.36) && (foliageAlpha < 0.42);
+        if (!barkInFront && foliageAlpha > 0.065) {
+            float avgShade = shadeAccum / weightAccum;
+            float lit = clamp(avgShade * 0.80 + fineNoise * 0.24 + (0.46 - py) * 0.45, 0.0, 1.0) * shimmer;
+            lit = clamp(pow(lit, 0.86), 0.0, 1.0);
+
+            float3 baseColor;
+            if (isSakura) {
+                baseColor = ramp4(
+                    float3(0.50, 0.15, 0.33), // deep plum-rosewood shadow
+                    float3(0.95, 0.40, 0.64), // vibrant sakura rose
+                    float3(1.00, 0.70, 0.85), // luminous blossom pink
+                    float3(1.00, 0.94, 0.98), // sunlit white-pink highlight
+                    lit
+                );
+            } else {
+                baseColor = ramp4(
+                    float3(0.46, 0.25, 0.05), // deep bronze shadow
+                    float3(0.86, 0.58, 0.15), // warm autumn ochre
+                    float3(1.00, 0.84, 0.34), // golden ginkgo yellow
+                    float3(1.00, 0.97, 0.76), // sunlit pale gold
+                    lit
+                );
+            }
+
+            float densityPick = clamp(lit * 0.78 + foliageAlpha * 0.35 + (cellSeed - 0.5) * 0.20, 0.0, 1.0);
+            float glyphIdx = 11.0 + clamp(round(densityPick * 21.0), 0.0, 21.0);
+            outRGB = applyPresetColorMode(baseColor, lit, uniforms);
+            outGlyph = glyphIdx;
+            outUnderlayScale = clamp(foliageAlpha * 0.16, 0.0, 0.14);
+        }
+    }
+
+    // ---- 3. Drifting Falling Petals (4 Parallax Layers) ----
+    // Evaluated in cell-space so every petal sits cleanly inside an ASCII character cell.
+    float cellW = max(uniforms.cellSize.x, 4.0);
+    float cellH = max(uniforms.cellSize.y, 4.0);
+    float2 gridRes = max(uniforms.viewportSize / float2(cellW, cellH), float2(1.0));
+    float2 cellF = globalUV * gridRes;
+
+    float bestPetalIntensity = 0.0;
+    float bestPetalGlyph = 0.0;
+    float bestPetalSeed = 0.0;
+
+    for (int layer = 0; layer < 4; ++layer) {
+        float fl = float(layer);
+        float fallSpeed = 2.6 + fl * 1.15;
+        float driftSpeed = 2.0 + fl * 0.80 + windBase * 24.0;
+        float swayAmp = 1.5 + fl * 0.48;
+        float yShift = floor(time * fallSpeed);
+        float xShift = floor(time * driftSpeed + sin(time * (0.9 + fl * 0.25) + fl * 2.1) * swayAmp);
+
+        float2 sampleCell = float2(cellF.x - xShift, cellF.y - yShift);
+        float2 id = floor(sampleCell) + float2(fl * 73.1, fl * 41.7);
+        float r = hash21(id);
+        float threshold = (isSakura ? 0.9898 : 0.9918) - fl * 0.0005;
+
+        if (r > threshold && py > 0.12 && py < groundY + 0.03) {
+            // Concentrate slightly richer petals around/below the canopy drip line & downwind.
+            float canopySpread = exp(-abs(px - 0.08) * 1.25);
+            float r2 = hash21(id + 19.3);
+            if (r2 < 0.42 + 0.58 * canopySpread) {
+                float twinkle = 0.65 + 0.35 * sin(time * (2.6 + fl * 0.8) + r2 * 25.0);
+                float fadeBottom = smoothstep(groundY + 0.03, groundY - 0.05, py);
+                float fadeTop = smoothstep(0.12, 0.20, py);
+                float intensity = twinkle * fadeBottom * fadeTop * (0.72 + 0.28 * (fl / 3.0));
+                if (intensity > bestPetalIntensity) {
+                    bestPetalIntensity = intensity;
+                    bestPetalSeed = r2;
+                    bestPetalGlyph = 33.0 + floor(hash21(id + 51.9) * 9.99);
+                }
+            }
+        }
+    }
+
+    if (bestPetalIntensity > 0.16 && (outGlyph == 0.0 || bestPetalSeed > 0.55)) {
+        float3 pColor = isSakura
+            ? mix(float3(0.98, 0.58, 0.78), float3(1.00, 0.94, 0.98), bestPetalSeed)
+            : mix(float3(0.96, 0.72, 0.24), float3(1.00, 0.96, 0.68), bestPetalSeed);
+        outRGB = applyPresetColorMode(pColor * (0.78 + 0.48 * bestPetalIntensity), bestPetalIntensity, uniforms);
+        outGlyph = bestPetalGlyph;
+        outUnderlayScale = 0.03;
+    }
+
+    // ---- 4. Ground Horizon & Settled Blossom Petal Bed ----
+    if (py >= groundY - 0.025 && py <= 0.975) {
+        float gDepth = (py - (groundY - 0.025)) / 0.125; // 0..1 downward
+        float horizonWidth = isSakura ? 0.84 : 0.76;
+        float moundEnv = exp(-pow(px / (horizonWidth * mix(0.62, 1.0, gDepth)), 2.0) * 1.6);
+        float gNoise = fbm2D(float2(px * 10.0 + time * 0.02, py * 36.0));
+        float densityGround = moundEnv * smoothstep(0.0, 0.18, gDepth) * smoothstep(1.0, 0.55, gDepth);
+        float petalChance = hash21(float2(gid) + float2(7.7, 2.3));
+
+        if (!hasBark && densityGround > 0.14 && (gNoise * densityGround > 0.095 || petalChance > 0.92 - densityGround * 0.35)) {
+            float isSettledPetal = step(0.56 - densityGround * 0.16, petalChance);
+            float groundShimmer = 0.82 + 0.18 * sin(time * 1.4 + cellSeed * 15.0);
+            if (isSettledPetal > 0.5) {
+                float3 petalBedColor = isSakura
+                    ? mix(float3(0.76, 0.28, 0.50), float3(1.00, 0.72, 0.85), gNoise * groundShimmer)
+                    : mix(float3(0.68, 0.45, 0.12), float3(0.98, 0.84, 0.36), gNoise * groundShimmer);
+                outRGB = applyPresetColorMode(petalBedColor, clamp(0.45 + gNoise * 0.45, 0.0, 1.0), uniforms);
+                // Scattered settled petals: '.', ',', '*', 'o'
+                float pick = hash21(float2(gid) + 11.4);
+                outGlyph = (pick < 0.35) ? 47.0 : (pick < 0.65 ? 48.0 : (pick < 0.85 ? 51.0 : 52.0));
+            } else {
+                float3 soilColor = isSakura
+                    ? mix(float3(0.32, 0.16, 0.23), float3(0.56, 0.30, 0.40), gNoise)
+                    : mix(float3(0.30, 0.20, 0.10), float3(0.54, 0.38, 0.18), gNoise);
+                outRGB = applyPresetColorMode(soilColor, 0.28 + gNoise * 0.30, uniforms);
+                // Structural ground strokes: '-', '_', '~', '=', '/', '\\'
+                float pick = hash21(float2(gid) + 29.8);
+                outGlyph = 43.0 + floor(pick * 5.99);
+            }
+            outUnderlayScale = 0.02;
+        }
+    }
+}
+
+static inline void evaluateAuroraPreset(
+    uint2 gid,
+    float2 globalUV,
+    float aspect,
+    float time,
+    constant ASCIIUniforms& uniforms,
+    thread float3& outRGB,
+    thread float& outGlyph,
+    thread float& outUnderlayScale
+) {
+    float x = globalUV.x * clamp(aspect, 1.0, 2.2);
+    float y = globalUV.y;
+    float cellSeed = hash21(float2(gid) + 0.53);
+
+    outRGB = uniforms.backgroundColor.rgb;
+    outGlyph = 0.0;
+    outUnderlayScale = 0.0;
+
+    // Distant mountain ridge silhouette at bottom
+    float ridge1 = 0.80 - 0.10 * sin(x * 2.4 + 0.6) - 0.055 * cos(x * 5.1) - 0.025 * sin(x * 11.3);
+    float ridge2 = 0.87 - 0.06 * cos(x * 3.7 + 1.4) - 0.03 * sin(x * 8.4);
+
+    if (y > ridge2) {
+        outRGB = applyPresetColorMode(float3(0.10, 0.14, 0.24), 0.18, uniforms);
+        outGlyph = (cellSeed > 0.62) ? 43.0 : (cellSeed > 0.34 ? 44.0 : 47.0);
+        return;
+    }
+    if (y > ridge1) {
+        float edgeGlow = smoothstep(0.045, 0.0, y - ridge1);
+        outRGB = applyPresetColorMode(mix(float3(0.09, 0.15, 0.26), float3(0.24, 0.60, 0.66), edgeGlow), 0.22 + edgeGlow * 0.32, uniforms);
+        outGlyph = (edgeGlow > 0.40) ? 45.0 : (cellSeed > 0.52 ? 4.0 : (cellSeed > 0.28 ? 49.0 : 0.0));
+        return;
+    }
+
+    // Multi-ribbon flowing aurora curtains with vertical shimmer streaks
+    float waveA = 0.32 + 0.09 * sin(x * 1.9 + time * 0.32) + 0.045 * cos(x * 3.8 - time * 0.48);
+    float waveB = 0.44 + 0.08 * cos(x * 1.5 - time * 0.26 + 1.2) + 0.04 * sin(x * 4.2 + time * 0.38);
+
+    float bandA = exp(-pow((y - waveA) / 0.14, 2.0) * 2.1);
+    float bandB = exp(-pow((y - waveB) / 0.13, 2.0) * 2.3);
+    float curtainStreaks = 0.48 + 0.52 * sin(x * 26.0 + fbm2D(float2(x * 4.0 + time * 0.15, y * 1.2)) * 5.0);
+    float rays = (0.50 + 0.50 * fbm2D(float2(x * 8.5 + time * 0.22, y * 1.6 - time * 0.12))) * (0.65 + 0.35 * curtainStreaks);
+    float intensity = clamp((bandA + bandB * 0.88) * rays, 0.0, 1.0);
+
+    if (intensity > 0.10) {
+        float verticalHue = smoothstep(waveA + 0.10, waveA - 0.16, y);
+        float colorMix = clamp(bandB * 0.42 + verticalHue * 0.65, 0.0, 1.0);
+        float3 col = ramp4(
+            float3(0.06, 0.38, 0.36),
+            float3(0.10, 0.90, 0.64),
+            float3(0.28, 0.82, 0.98),
+            float3(0.76, 0.38, 1.00),
+            colorMix
+        );
+        outRGB = applyPresetColorMode(col * (0.50 + 1.05 * intensity), intensity, uniforms);
+        float gPick = clamp(intensity * 0.72 + (cellSeed - 0.5) * 0.38, 0.0, 1.0);
+        outGlyph = (gPick < 0.22) ? 4.0 : (gPick < 0.44 ? 1.0 : (gPick < 0.62 ? 5.0 : (gPick < 0.78 ? 14.0 : (gPick < 0.90 ? 17.0 : 31.0))));
+        outUnderlayScale = intensity * 0.14;
+        return;
+    }
+
+    // Twinkling starfield in dark upper sky
+    if (cellSeed > 0.978) {
+        float twinkle = 0.55 + 0.45 * sin(time * (1.8 + cellSeed * 4.0) + cellSeed * 90.0);
+        outRGB = applyPresetColorMode(mix(float3(0.70, 0.82, 1.0), float3(1.0, 0.96, 0.90), fract(cellSeed * 41.0)) * twinkle, twinkle, uniforms);
+        outGlyph = (twinkle > 0.78) ? 36.0 : (twinkle > 0.55 ? 38.0 : 33.0);
+    }
+}
+
+static inline void evaluateDigitalRainPreset(
+    uint2 gid,
+    float2 globalUV,
+    float time,
+    constant ASCIIUniforms& uniforms,
+    thread float3& outRGB,
+    thread float& outGlyph,
+    thread float& outUnderlayScale
+) {
+    float cellH = max(uniforms.cellSize.y, 4.0);
+    float rows = max(uniforms.viewportSize.y / cellH, 1.0);
+    float col = float(gid.x);
+    float row = float(gid.y);
+
+    float colSeed = hash21(float2(col, 13.7));
+    float speed = 6.0 + colSeed * 15.0;
+    float trailLen = 10.0 + hash21(float2(col, 91.3)) * (rows * 0.42);
+    float cycle = rows + trailLen + 6.0;
+    float phase = hash21(float2(col, 29.1)) * cycle;
+
+    float headY = fmod(time * speed + phase, cycle);
+    float distBehind = headY - row;
+
+    outRGB = uniforms.backgroundColor.rgb;
+    outGlyph = 0.0;
+    outUnderlayScale = 0.0;
+
+    if (distBehind >= 0.0 && distBehind < trailLen) {
+        float norm = 1.0 - (distBehind / trailLen);
+        float isHead = step(distBehind, 1.25);
+        float mutateRate = (isHead > 0.5) ? 10.0 : 2.2;
+        float glyphRand = hash21(float2(col * 1.37, row * 2.13 + floor(time * mutateRate) * 0.71));
+
+        float3 baseColor = (isHead > 0.5)
+            ? float3(0.86, 1.00, 0.90)
+            : ramp4(
+                float3(0.01, 0.10, 0.04),
+                float3(0.04, 0.44, 0.16),
+                float3(0.16, 0.88, 0.36),
+                float3(0.62, 1.00, 0.72),
+                pow(norm, 1.25)
+            );
+        outRGB = applyPresetColorMode(baseColor, clamp(norm + isHead * 0.3, 0.0, 1.0), uniforms);
+        outGlyph = (glyphRand > 0.85) ? (53.0 + floor(fract(glyphRand * 19.0) * 2.99)) : (11.0 + floor(glyphRand * 21.99));
+        outUnderlayScale = (isHead > 0.5) ? 0.14 : norm * 0.06;
+    } else {
+        // Subtle ambient falling ghost column
+        float ghost = hash21(float2(col, row + floor(time * 0.5)));
+        if (ghost > 0.992) {
+            outRGB = applyPresetColorMode(float3(0.05, 0.24, 0.10), 0.15, uniforms);
+            outGlyph = 11.0;
+        }
+    }
+}
+
+kernel void proceduralCellCompute(
+    texture2d<float, access::write> cellColorGrid [[texture(0)]],
+    texture2d<float, access::write> cellMetaGrid [[texture(1)]],
+    constant ASCIIUniforms& uniforms [[buffer(0)]],
+    constant ProceduralParams& params [[buffer(1)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    uint width = cellColorGrid.get_width();
+    uint height = cellColorGrid.get_height();
+    if (gid.x >= width || gid.y >= height) { return; }
+
+    float2 cellCenterUV = ((float2(gid) + 0.5) * uniforms.cellSize) / max(uniforms.viewportSize, float2(1.0));
+    float2 globalUV = uniforms.viewportRegion.xy + cellCenterUV * uniforms.viewportRegion.zw;
+
+    float3 rgb = uniforms.backgroundColor.rgb;
+    float glyphIdx = 0.0;
+    float underlayScale = 0.0;
+
+    switch (params.presetID) {
+        case 0u:
+            evaluateTreePreset(gid, globalUV, params.aspect, params.time, true, uniforms, rgb, glyphIdx, underlayScale);
+            break;
+        case 1u:
+            evaluateTreePreset(gid, globalUV, params.aspect, params.time, false, uniforms, rgb, glyphIdx, underlayScale);
+            break;
+        case 2u:
+            evaluateAuroraPreset(gid, globalUV, params.aspect, params.time, uniforms, rgb, glyphIdx, underlayScale);
+            break;
+        default:
+            evaluateDigitalRainPreset(gid, globalUV, params.time, uniforms, rgb, glyphIdx, underlayScale);
+            break;
+    }
+
+    float3 underlay = mix(uniforms.backgroundColor.rgb, rgb * 0.45, clamp(underlayScale * (0.4 + uniforms.backgroundBleed * 1.4), 0.0, 0.35));
+    cellColorGrid.write(float4(rgb, glyphIdx), gid);
+    cellMetaGrid.write(float4(underlay, 1.0), gid);
+}
+
+fragment float4 asciiFragmentProcedural(
+    VertexOut in [[stage_in]],
+    texture2d_array<half, access::sample> glyphAtlas [[texture(1)]],
+    texture2d<half, access::read> cellColorGrid [[texture(2)]],
+    texture2d<half, access::read> cellMetaGrid [[texture(3)]],
+    constant ASCIIUniforms& uniforms [[buffer(0)]],
+    sampler glyphSampler [[sampler(1)]]
+) {
+    float2 viewport = max(uniforms.viewportSize, float2(1.0, 1.0));
+    float2 cellPos = (in.uv * viewport) / max(uniforms.cellSize, float2(1.0, 1.0));
+    uint2 cellCoord = uint2(clamp(floor(cellPos), float2(0.0), float2(float(cellColorGrid.get_width() - 1), float(cellColorGrid.get_height() - 1))));
+    float2 localUV = fract(cellPos);
+
+    half4 meta = cellMetaGrid.read(cellCoord);
+    half4 cellColor = cellColorGrid.read(cellCoord);
+    uint glyphIndex = uint(max(0.0h, round(cellColor.a)));
+    if (glyphIndex == 0u) {
+        return float4(float3(meta.rgb), 1.0);
+    }
+
+    half glyphAlpha = glyphAtlas.sample(glyphSampler, localUV, glyphIndex).r;
+    if (glyphAlpha <= 0.004h) {
+        return float4(float3(meta.rgb), 1.0);
+    }
+    return float4(float3(mix(meta.rgb, cellColor.rgb, glyphAlpha)), 1.0);
+}

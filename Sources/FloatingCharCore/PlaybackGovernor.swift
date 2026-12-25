@@ -6,6 +6,7 @@ public enum MediaKind: String, Equatable, Sendable {
     case photo
     case gif
     case video
+    case preset
 
     public var isAnimated: Bool {
         self != .photo

@@ -789,4 +789,99 @@ struct FloatingCharShellTests {
         #expect(coordinator.isAnalyzingSubject == false)
         coordinator.shutdown()
     }
+
+    @Test("AppSettingsStore persists primary and per-display built-in presets")
+    func settingsStorePersistsPresets() throws {
+        let suiteName = "FloatingCharPresetStore-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = AppSettingsStore(defaults: defaults)
+        #expect(store.loadPrimaryPreset() == nil)
+        #expect(store.loadPerDisplayPresets().isEmpty)
+
+        store.savePrimaryPreset(.sakuraTree)
+        store.savePerDisplayPreset(.midnightAurora, forDisplayUUID: "disp-A")
+        store.savePerDisplayPreset(.digitalRain, forDisplayUUID: "disp-B")
+
+        #expect(store.loadPrimaryPreset() == .sakuraTree)
+        let perDisplay = store.loadPerDisplayPresets()
+        #expect(perDisplay["disp-A"] == .midnightAurora)
+        #expect(perDisplay["disp-B"] == .digitalRain)
+
+        store.savePerDisplayPreset(nil, forDisplayUUID: "disp-A")
+        #expect(store.loadPerDisplayPresets()["disp-A"] == nil)
+
+        store.clearAllPerDisplayPresets()
+        #expect(store.loadPerDisplayPresets().isEmpty)
+        store.savePrimaryPreset(nil)
+        #expect(store.loadPrimaryPreset() == nil)
+    }
+
+    @Test("WallpaperCoordinator selects, cycles, persists, and syncs built-in presets")
+    @MainActor
+    func coordinatorPresetLifecycleAndLockScreenSync() async throws {
+        let suiteName = "FloatingCharPresetCoord-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("fc-preset-lock-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = AppSettingsStore(defaults: defaults)
+        let coordinator = WallpaperCoordinator(
+            settingsStore: store,
+            attachDesktopWindows: false,
+            allowModelAutoDownload: false
+        )
+
+        coordinator.selectPreset(.sakuraTree)
+        #expect(coordinator.currentPreset == .sakuraTree)
+        #expect(coordinator.currentMediaURL == nil)
+        #expect(coordinator.currentMediaKind == .preset)
+        #expect(coordinator.decision.shouldAnimate == true)
+        #expect(coordinator.hasActivePlaybackTimer == true)
+        #expect(store.loadPrimaryPreset() == .sakuraTree)
+
+        await coordinator.loadAdjacentMedia(offset: 1)
+        #expect(coordinator.currentPreset == .autumnGinkgo)
+        await coordinator.loadAdjacentMedia(offset: -1)
+        #expect(coordinator.currentPreset == .sakuraTree)
+
+        // Verify per-display preset assignment in Separate mode.
+        coordinator.selectPreset(.midnightAurora, forDisplayUUID: "ext-1")
+        #expect(coordinator.presetForDisplay("ext-1") == .midnightAurora)
+        #expect(store.loadPerDisplayPresets()["ext-1"] == .midnightAurora)
+
+        // Verify LockScreenWallpaperSync can render a procedural preset snapshot to PNG.
+        let renderer = try ASCIIRenderer()
+        let syncer = LockScreenWallpaperSync(
+            settingsStore: store,
+            storageDirectory: tempDir,
+            readCurrentWallpaper: { _ in nil },
+            applyWallpaper: { _, _ in }
+        )
+        let display = DisplayDescriptor(
+            displayID: 1,
+            uuid: "main-1",
+            name: "Main",
+            frame: CGRect(x: 0, y: 0, width: 640, height: 360),
+            backingScaleFactor: 1.0,
+            isMain: true
+        )
+        let count = try await syncer.sync(
+            displays: [display],
+            payloadForDisplay: { _ in DisplayDrawPayload(preset: .sakuraTree, time: 2.5) },
+            renderer: renderer,
+            config: ASCIIVisualConfig(cellWidth: 8, colorMode: .fullColor)
+        )
+        #expect(count == 1)
+
+        coordinator.clearMedia()
+        #expect(coordinator.currentPreset == nil)
+        #expect(coordinator.currentMediaKind == nil)
+        #expect(coordinator.hasActivePlaybackTimer == false)
+        #expect(store.loadPrimaryPreset() == nil)
+        coordinator.shutdown()
+    }
 }

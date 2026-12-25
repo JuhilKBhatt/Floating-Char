@@ -200,6 +200,9 @@ struct DisplaySelectorView: View {
         let isEnabled = coordinator.displaySelection.isDisplayEnabled(display.uuid)
         let iconName = display.name.localizedCaseInsensitiveContains("built-in") ? "laptopcomputer" : "display"
         let assignedURL = coordinator.assignedMediaURL(for: display.uuid)
+        let assignedPreset = coordinator.presetForDisplay(display.uuid)
+        let hasOverride = assignedURL != nil || assignedPreset != nil
+        let assignedLabel = assignedPreset?.displayName ?? assignedURL?.lastPathComponent ?? "Using shared wallpaper"
         let showPerDisplayPicker = coordinator.displaySelection.wallpaperMode == .separate
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -241,19 +244,28 @@ struct DisplaySelectorView: View {
 
             if showPerDisplayPicker {
                 HStack(spacing: 6) {
-                    Text(assignedURL?.lastPathComponent ?? "Using shared wallpaper")
+                    Text(assignedLabel)
                         .font(.system(size: 10.5))
-                        .foregroundStyle(assignedURL == nil ? Color.secondary : Color.primary)
+                        .foregroundStyle(hasOverride ? Color.primary : Color.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .padding(.leading, 38)
                     Spacer()
-                    if assignedURL != nil {
+                    if hasOverride {
                         Button("Reset") {
                             coordinator.clearMediaForDisplay(display.uuid)
                         }
                         .controlSize(.mini)
                     }
+                    Menu("Preset") {
+                        ForEach(BuiltInWallpaperPreset.allCases) { preset in
+                            Button(preset.displayName) {
+                                coordinator.selectPreset(preset, forDisplayUUID: display.uuid)
+                            }
+                        }
+                    }
+                    .controlSize(.mini)
+                    .fixedSize()
                     Button("Choose…") {
                         coordinator.pickMediaForDisplay(display.uuid)
                     }

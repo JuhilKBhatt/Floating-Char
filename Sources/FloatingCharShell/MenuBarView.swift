@@ -188,6 +188,9 @@ public struct MenuBarView: View {
             return String(format: "Caching RAM · %.0f%%", coordinator.ramEncodeProgress * 100) + displaySuffix
         }
         if coordinator.decision.shouldAnimate {
+            if kind == .preset {
+                return "PRESET · ≤\(Int(coordinator.decision.effectiveFPS)) Hz\(displaySuffix)"
+            }
             let ramTag = coordinator.isReplayingFromRAM ? " · RAM" : ""
             return "\(kind.rawValue.uppercased())\(ramTag) · ≤\(Int(coordinator.decision.effectiveFPS)) Hz\(displaySuffix)"
         }
@@ -204,11 +207,11 @@ public struct MenuBarView: View {
                         .frame(width: 36, height: 36)
                     Image(systemName: mediaIconName)
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(coordinator.currentMediaURL == nil ? Color.secondary : Color.accentColor)
+                        .foregroundStyle(hasActiveWallpaper ? Color.accentColor : Color.secondary)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(coordinator.currentMediaURL?.lastPathComponent ?? "No Wallpaper Selected")
+                    Text(activeWallpaperTitle)
                         .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -220,7 +223,7 @@ public struct MenuBarView: View {
 
                 Spacer()
 
-                if coordinator.currentMediaURL != nil {
+                if hasActiveWallpaper {
                     HStack(spacing: 3) {
                         if coordinator.currentMediaKind?.isAnimated == true {
                             Button {
@@ -240,7 +243,7 @@ public struct MenuBarView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .help("Previous wallpaper in folder")
+                        .help(coordinator.currentPreset != nil ? "Previous built-in wallpaper" : "Previous wallpaper in folder")
 
                         Button {
                             Task { await coordinator.loadAdjacentMedia(offset: 1) }
@@ -249,7 +252,7 @@ public struct MenuBarView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .help("Next wallpaper in folder")
+                        .help(coordinator.currentPreset != nil ? "Next built-in wallpaper" : "Next wallpaper in folder")
                     }
                 }
             }
@@ -264,7 +267,7 @@ public struct MenuBarView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
 
-                if coordinator.currentMediaURL != nil {
+                if hasActiveWallpaper {
                     Button {
                         coordinator.clearMedia()
                     } label: {
@@ -327,11 +330,23 @@ public struct MenuBarView: View {
         }
     }
 
+    private var hasActiveWallpaper: Bool {
+        coordinator.currentMediaURL != nil || coordinator.currentPreset != nil
+    }
+
+    private var activeWallpaperTitle: String {
+        if let preset = coordinator.currentPreset {
+            return preset.displayName
+        }
+        return coordinator.currentMediaURL?.lastPathComponent ?? "No Wallpaper Selected"
+    }
+
     private var mediaIconName: String {
         switch coordinator.currentMediaKind {
         case .photo: "photo.fill"
         case .gif: "sparkles.rectangle.stack.fill"
         case .video: "film.fill"
+        case .preset: coordinator.currentPreset?.symbolName ?? "sparkles"
         case .none: "photo.badge.plus"
         }
     }

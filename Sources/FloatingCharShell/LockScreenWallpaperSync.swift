@@ -131,22 +131,40 @@ public final class LockScreenWallpaperSync {
 
             let bytesPerRow = targetW * 4
             let bytes: [UInt8] = try autoreleasepool {
-                let outTex = try renderer.renderOffscreen(
-                    sourceTexture: payload.sourceTexture,
-                    chromaTexture: payload.chromaTexture,
-                    sliceIndex: payload.sliceIndex,
-                    sourceDisplaySize: payload.sourceDisplaySize,
-                    maskTexture: payload.maskTexture,
-                    maskSliceIndex: payload.maskSliceIndex,
-                    maskSliceIndex1: payload.maskSliceIndex1,
-                    maskBlend: payload.maskBlend,
-                    outputSize: CGSize(width: targetW, height: targetH),
-                    backingScaleFactor: effectiveScale,
-                    pixelFormat: .bgra8Unorm,
-                    viewportRegion: payload.viewportRegion,
-                    framingViewportSize: payload.framingViewportSize,
-                    config: config
-                )
+                let outTex: MTLTexture
+                switch payload.source {
+                case let .media(
+                    sourceTexture, chromaTexture, sliceIndex, sourceDisplaySize,
+                    maskTexture, maskSliceIndex, maskSliceIndex1, maskBlend
+                ):
+                    outTex = try renderer.renderOffscreen(
+                        sourceTexture: sourceTexture,
+                        chromaTexture: chromaTexture,
+                        sliceIndex: sliceIndex,
+                        sourceDisplaySize: sourceDisplaySize,
+                        maskTexture: maskTexture,
+                        maskSliceIndex: maskSliceIndex,
+                        maskSliceIndex1: maskSliceIndex1,
+                        maskBlend: maskBlend,
+                        outputSize: CGSize(width: targetW, height: targetH),
+                        backingScaleFactor: effectiveScale,
+                        pixelFormat: .bgra8Unorm,
+                        viewportRegion: payload.viewportRegion,
+                        framingViewportSize: payload.framingViewportSize,
+                        config: config
+                    )
+                case let .preset(preset, time):
+                    outTex = try renderer.renderProceduralOffscreen(
+                        preset: preset,
+                        time: max(2.0, time),
+                        outputSize: CGSize(width: targetW, height: targetH),
+                        backingScaleFactor: effectiveScale,
+                        pixelFormat: .bgra8Unorm,
+                        viewportRegion: payload.viewportRegion,
+                        framingViewportSize: payload.framingViewportSize,
+                        config: config
+                    )
+                }
 
                 var buffer = [UInt8](repeating: 0, count: bytesPerRow * targetH)
                 outTex.getBytes(

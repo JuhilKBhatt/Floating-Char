@@ -11,6 +11,8 @@ public final class AppSettingsStore {
     private static let perDisplayBookmarksKey = "floatingChar.perDisplayMediaBookmarks"
     private static let perDisplayPathsKey = "floatingChar.perDisplayMediaPaths"
     private static let originalWallpapersKey = "floatingChar.originalWallpapers"
+    private static let primaryPresetKey = "floatingChar.primaryPreset"
+    private static let perDisplayPresetsKey = "floatingChar.perDisplayPresets"
 
     private let defaults: UserDefaults
     private let encoder = JSONEncoder()
@@ -151,6 +153,46 @@ public final class AppSettingsStore {
     public func clearAllPerDisplayMediaURLs() {
         defaults.removeObject(forKey: Self.perDisplayBookmarksKey)
         defaults.removeObject(forKey: Self.perDisplayPathsKey)
+    }
+
+    // MARK: - Built-in Wallpaper Presets
+
+    public func savePrimaryPreset(_ preset: BuiltInWallpaperPreset?) {
+        if let preset {
+            defaults.set(preset.rawValue, forKey: Self.primaryPresetKey)
+        } else {
+            defaults.removeObject(forKey: Self.primaryPresetKey)
+        }
+    }
+
+    public func loadPrimaryPreset() -> BuiltInWallpaperPreset? {
+        guard let raw = defaults.string(forKey: Self.primaryPresetKey) else { return nil }
+        return BuiltInWallpaperPreset(rawValue: raw)
+    }
+
+    public func savePerDisplayPreset(_ preset: BuiltInWallpaperPreset?, forDisplayUUID uuid: String) {
+        var saved = defaults.dictionary(forKey: Self.perDisplayPresetsKey) as? [String: String] ?? [:]
+        if let preset {
+            saved[uuid] = preset.rawValue
+        } else {
+            saved.removeValue(forKey: uuid)
+        }
+        defaults.set(saved, forKey: Self.perDisplayPresetsKey)
+    }
+
+    public func loadPerDisplayPresets() -> [String: BuiltInWallpaperPreset] {
+        let saved = defaults.dictionary(forKey: Self.perDisplayPresetsKey) as? [String: String] ?? [:]
+        var result: [String: BuiltInWallpaperPreset] = [:]
+        for (uuid, raw) in saved {
+            if let preset = BuiltInWallpaperPreset(rawValue: raw) {
+                result[uuid] = preset
+            }
+        }
+        return result
+    }
+
+    public func clearAllPerDisplayPresets() {
+        defaults.removeObject(forKey: Self.perDisplayPresetsKey)
     }
 
     // MARK: - Original System Wallpapers (Lock Screen Sync Restore)

@@ -48,6 +48,9 @@ private final class MediaSession {
     var url: URL?
     var kind: MediaKind?
     var detailText: String = ""
+    var preset: BuiltInWallpaperPreset?
+    var presetElapsedTime: Double = 0
+    var lastPresetTickTime: TimeInterval = 0
     var staticTexture: MTLTexture?
     var ramBank: RAMFrameBank?
     var ramFrameIndex: Int = 0
@@ -77,11 +80,23 @@ private final class MediaSession {
         return currentGIFTexture ?? videoProvider?.currentTexture
     }
 
+    var hasActiveSource: Bool {
+        preset != nil || currentTexture != nil
+    }
+
     func makePayload(
         maskMode: ASCIIMaskMode,
         viewportRegion: ViewportRegion = .full,
         framingViewportSize: CGSize? = nil
     ) -> DisplayDrawPayload? {
+        if let preset {
+            return DisplayDrawPayload(
+                preset: preset,
+                time: presetElapsedTime,
+                viewportRegion: viewportRegion,
+                framingViewportSize: framingViewportSize
+            )
+        }
         let useMask = maskMode != .full
         let resolvedMaskTex: MTLTexture? = useMask ? (maskBank?.textureArray ?? singleMaskTexture) : nil
 
@@ -143,6 +158,9 @@ private final class MediaSession {
     }
 
     var sourceMaxFPS: Double {
+        if preset != nil {
+            return 120.0
+        }
         if let ramBank {
             return ramBank.nativeFPS
         }
@@ -164,7 +182,10 @@ private final class MediaSession {
     }
 
     func replay() {
-        if let ramBank {
+        if preset != nil {
+            presetElapsedTime = 0
+            lastPresetTickTime = ProcessInfo.processInfo.systemUptime
+        } else if let ramBank {
             ramFrameIndex = 0
             nextFrameDeadline = ProcessInfo.processInfo.systemUptime + ramBank.duration(at: 0)
         } else if let videoProvider {
@@ -212,6 +233,9 @@ private final class MediaSession {
         ramFrameIndex = 0
         nextFrameDeadline = 0
         staticTexture = nil
+        preset = nil
+        presetElapsedTime = 0
+        lastPresetTickTime = 0
         url = nil
         kind = nil
         detailText = ""
@@ -310,6 +334,7 @@ public final class WallpaperCoordinator: ObservableObject {
 
     @Published public private(set) var connectedDisplays: [DisplayDescriptor] = []
     @Published public private(set) var currentMediaURL: URL?
+    @Published public private(set) var currentPreset: BuiltInWallpaperPreset?
     @Published public private(set) var currentMediaKind: MediaKind?
     @Published public private(set) var mediaDetailText: String = ""
     @Published public private(set) var isLoadingMedia: Bool = false
@@ -482,6 +507,9 @@ public final class WallpaperCoordinator: ObservableObject {
             Task { [weak self] in
                 await self?.loadMedia(from: saved.url, persistSelection: false)
             }
+        } else if let savedPreset = settingsStore.loadPrimaryPreset() {
+            FCLog.info("Startup", "Restoring saved preset wallpaper: \(savedPreset.rawValue)")
+            selectPreset(savedPreset, persistSelection: false)
         } else {
             FCLog.info("Startup", "No saved wallpaper found")
         }
@@ -495,6 +523,11 @@ public final class WallpaperCoordinator: ObservableObject {
             Task { [weak self] in
                 await self?.loadMedia(from: entry.url, forDisplayUUID: uuid, persistSelection: false)
             }
+        }
+
+        let perDisplaySavedPresets = settingsStore.loadPerDisplayPresets()
+        for (uuid, preset) in perDisplaySavedPresets where perDisplaySaved[uuid] == nil {
+            selectPreset(preset, forDisplayUUID: uuid, persistSelection: false)
         }
     }
 
@@ -545,10 +578,10 @@ public final class WallpaperCoordinator: ObservableObject {
               !isSyncingLockScreen else { return }
 
         let enabled = displaySelection.enabledDisplays(from: connectedDisplays)
-        let hasPrimaryTexture = primarySession.currentTexture != nil
-        let hasAnySeparateTexture = displaySelection.wallpaperMode == .separate
-            && perDisplaySessions.values.contains { $0.currentTexture != nil }
-        guard !enabled.isEmpty, hasPrimaryTexture || hasAnySeparateTexture else { return }
+        let hasPrimarySource = primarySession.hasActiveSource
+        let hasAnySeparateSource = displaySelection.wallpaperMode == .separate
+            && perDisplaySessions.values.contains { $0.hasActiveSource }
+        guard !enabled.isEmpty, hasPrimarySource || hasAnySeparateSource else { return }
 
         let mode = displaySelection.wallpaperMode
         let snapshotConfig = config
@@ -622,6 +655,7 @@ public final class WallpaperCoordinator: ObservableObject {
             clearMediaForDisplay(uuid)
         }
         settingsStore.clearAllPerDisplayMediaURLs()
+        settingsStore.clearAllPerDisplayPresets()
     }
 
     // MARK: - Density & Style Presets (Non-Clobbering)
@@ -695,8 +729,67 @@ public final class WallpaperCoordinator: ObservableObject {
         perDisplaySessions[displayUUID]?.url
     }
 
+    public func presetForDisplay(_ displayUUID: String) -> BuiltInWallpaperPreset? {
+        perDisplaySessions[displayUUID]?.preset
+    }
+
     public func assignedMediaDetail(for displayUUID: String) -> String {
         perDisplaySessions[displayUUID]?.detailText ?? ""
+    }
+
+    // MARK: - Built-in Procedural Wallpaper Presets
+
+    public func selectPreset(
+        _ preset: BuiltInWallpaperPreset,
+        forDisplayUUID uuid: String? = nil,
+        persistSelection: Bool = true
+    ) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let detail = "Built-in Preset · GPU Live · 0 MB"
+
+        if let uuid {
+            perDisplayLoadGenerations[uuid] = (perDisplayLoadGenerations[uuid] ?? 0) &+ 1
+            let session = sessionForDisplay(uuid)
+            session.release()
+            session.stopScopedAccess()
+            session.preset = preset
+            session.kind = .preset
+            session.presetElapsedTime = 0
+            session.lastPresetTickTime = now
+            session.detailText = detail
+            if persistSelection {
+                settingsStore.savePerDisplayMediaURL(nil, forDisplayUUID: uuid)
+                settingsStore.savePerDisplayPreset(preset, forDisplayUUID: uuid)
+            }
+            perDisplayMediaVersion &+= 1
+        } else {
+            primaryLoadGeneration &+= 1
+            isLoadingMedia = false
+            lastErrorMessage = nil
+            primarySession.release()
+            primarySession.stopScopedAccess()
+            primarySession.preset = preset
+            primarySession.kind = .preset
+            primarySession.presetElapsedTime = 0
+            primarySession.lastPresetTickTime = now
+            primarySession.detailText = detail
+            currentMediaURL = nil
+            currentPreset = preset
+            currentMediaKind = .preset
+            mediaDetailText = detail
+            if persistSelection {
+                settingsStore.saveMediaURL(nil)
+                settingsStore.savePrimaryPreset(preset)
+            }
+        }
+
+        FCLog.info("Preset", "Activated built-in preset '\(preset.displayName)' (display=\(uuid ?? "primary"))")
+        refreshRAMStatus()
+        refreshMaskStatus()
+        updateGovernorMediaKind()
+        syncPlaybackState()
+        redrawCurrentFrameNow(allDisplays: true)
+        scheduleLockScreenSync()
     }
 
     /// Seed connected display descriptors in unit tests where `attachDesktopWindows == false`.
@@ -747,6 +840,13 @@ public final class WallpaperCoordinator: ObservableObject {
     }
 
     public func loadAdjacentMedia(offset: Int) async {
+        if let activePreset = currentPreset {
+            let all = BuiltInWallpaperPreset.allCases
+            guard all.count > 1, let idx = all.firstIndex(of: activePreset) else { return }
+            let nextIdx = (idx + offset + all.count) % all.count
+            selectPreset(all[nextIdx], persistSelection: true)
+            return
+        }
         guard let currentURL = currentMediaURL else { return }
         let directory = currentURL.deletingLastPathComponent()
         guard let contents = try? FileManager.default.contentsOfDirectory(
@@ -796,9 +896,13 @@ public final class WallpaperCoordinator: ObservableObject {
             }
 
             currentMediaURL = primarySession.url
+            currentPreset = nil
             currentMediaKind = primarySession.kind
             mediaDetailText = primarySession.detailText
-            if persistSelection { settingsStore.saveMediaURL(url) }
+            if persistSelection {
+                settingsStore.savePrimaryPreset(nil)
+                settingsStore.saveMediaURL(url)
+            }
             isLoadingMedia = false
             updateGovernorMediaKind()
             syncPlaybackState()
@@ -841,7 +945,10 @@ public final class WallpaperCoordinator: ObservableObject {
             )
             guard perDisplayLoadGenerations[uuid] == nextGen else { return }
 
-            if persistSelection { settingsStore.savePerDisplayMediaURL(url, forDisplayUUID: uuid) }
+            if persistSelection {
+                settingsStore.savePerDisplayPreset(nil, forDisplayUUID: uuid)
+                settingsStore.savePerDisplayMediaURL(url, forDisplayUUID: uuid)
+            }
             isLoadingMedia = false
             perDisplayMediaVersion &+= 1
             updateGovernorMediaKind()
@@ -866,15 +973,17 @@ public final class WallpaperCoordinator: ObservableObject {
         isLoadingMedia = false
         primarySession.release()
         currentMediaURL = nil
+        currentPreset = nil
         currentMediaKind = nil
         mediaDetailText = ""
         lastErrorMessage = nil
         settingsStore.saveMediaURL(nil)
+        settingsStore.savePrimaryPreset(nil)
         refreshRAMStatus()
         updateGovernorMediaKind()
         syncPlaybackState()
         let hasRemainingMedia = displaySelection.wallpaperMode == .separate
-            && perDisplaySessions.values.contains { $0.currentTexture != nil }
+            && perDisplaySessions.values.contains { $0.hasActiveSource }
         if !hasRemainingMedia && attachDesktopWindows {
             lockScreenSyncWorkItem?.cancel()
             lockScreenSyncWorkItem = nil
@@ -890,6 +999,7 @@ public final class WallpaperCoordinator: ObservableObject {
             session.stopScopedAccess()
         }
         settingsStore.savePerDisplayMediaURL(nil, forDisplayUUID: uuid)
+        settingsStore.savePerDisplayPreset(nil, forDisplayUUID: uuid)
         perDisplayMediaVersion &+= 1
         refreshRAMStatus()
         updateGovernorMediaKind()
@@ -995,6 +1105,9 @@ public final class WallpaperCoordinator: ObservableObject {
             } else {
                 refreshRAMStatus()
             }
+
+        case .preset:
+            break
         }
     }
 
@@ -1348,6 +1461,8 @@ public final class WallpaperCoordinator: ObservableObject {
             case .video:
                 guard session.maskBank == nil, !session.isEncodingMask else { continue }
                 startVideoMaskTask(session: session, url: url, device: device)
+            case .preset:
+                break
             }
         }
     }
@@ -1614,6 +1729,8 @@ public final class WallpaperCoordinator: ObservableObject {
         let kinds = activeSessions.compactMap(\.kind)
         if kinds.contains(.video) {
             governor.inputs.mediaKind = .video
+        } else if kinds.contains(.preset) {
+            governor.inputs.mediaKind = .preset
         } else if kinds.contains(.gif) {
             governor.inputs.mediaKind = .gif
         } else if kinds.contains(.photo) {
@@ -1756,6 +1873,11 @@ public final class WallpaperCoordinator: ObservableObject {
             switch session.kind {
             case .photo, .none:
                 break
+            case .preset:
+                let dt = session.lastPresetTickTime > 0 ? (now - session.lastPresetTickTime) : (1.0 / max(1.0, activeDriverFPS))
+                session.lastPresetTickTime = now
+                session.presetElapsedTime += min(0.1, max(0.0, dt))
+                anyUpdated = true
             case .gif:
                 guard let actor = session.gifActor, !session.isDecodingGIFFrame, now >= session.nextGIFFrameDeadline else { continue }
                 session.isDecodingGIFFrame = true
@@ -1782,9 +1904,9 @@ public final class WallpaperCoordinator: ObservableObject {
 
     private func redrawCurrentFrameNow(allDisplays: Bool) {
         let enabled = displaySelection.enabledDisplays(from: connectedDisplays)
-        let hasPrimaryTexture = primarySession.currentTexture != nil
-        let hasAnySeparateTexture = displaySelection.wallpaperMode == .separate && perDisplaySessions.values.contains { $0.currentTexture != nil }
-        guard hasPrimaryTexture || hasAnySeparateTexture else { return }
+        let hasPrimarySource = primarySession.hasActiveSource
+        let hasAnySeparateSource = displaySelection.wallpaperMode == .separate && perDisplaySessions.values.contains { $0.hasActiveSource }
+        guard hasPrimarySource || hasAnySeparateSource else { return }
 
         drawCount += 1
         guard let windowController else { return }

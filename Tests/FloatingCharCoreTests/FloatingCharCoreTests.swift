@@ -279,7 +279,7 @@ struct FloatingCharCoreTests {
     func highRefreshBrightnessAndSpanLayout() throws {
         #expect(ASCIIVisualConfig.fpsRange == 1...120)
         #expect(ASCIIVisualConfig.brightnessRange == -1.0...1.5)
-        #expect(AppVersion.marketing == "1.9.0")
+        #expect(AppVersion.marketing == "1.10.0")
         #expect(ASCIIVisualConfig.defaultMaxFPS == 30)
         #expect(ASCIIVisualConfig().maskMode == .subjectOnly)
         #expect(ASCIIMaskMode.full.shaderCode == 0)
@@ -397,5 +397,42 @@ struct FloatingCharCoreTests {
         #expect(legacy.maskMode == .subjectOnly)
         #expect(legacy.segmentationBackend == .birefNetLite)
         #expect(legacy.subjectBackdrop == 0.84)
+    }
+
+    @Test("BuiltInWallpaperPreset ramp indices and PlaybackGovernor lifecycle for .preset")
+    func builtInPresetsAndGovernor() {
+        #expect(BuiltInWallpaperPreset.allCases.count == 4)
+        #expect(BuiltInWallpaperPreset.sakuraTree.shaderID == 0)
+        #expect(BuiltInWallpaperPreset.autumnGinkgo.shaderID == 1)
+        #expect(BuiltInWallpaperPreset.midnightAurora.shaderID == 2)
+        #expect(BuiltInWallpaperPreset.digitalRain.shaderID == 3)
+
+        let ramp = BuiltInWallpaperPreset.proceduralGlyphRamp
+        #expect(ramp.count == 56)
+        #expect(ramp.first == " ")
+        #expect(Set(BuiltInWallpaperPreset.allCases.map(\.shaderID)).count == BuiltInWallpaperPreset.allCases.count)
+        #expect(MediaKind.preset.isAnimated == true)
+
+        var gov = PlaybackGovernor(inputs: GovernorInputs(
+            mediaKind: .preset,
+            maxFPS: 30,
+            connectedDisplayIDs: [1]
+        ))
+        #expect(gov.decision.shouldAnimate == true)
+        #expect(gov.decision.effectiveFPS == 30)
+
+        gov.inputs.isDisplayAsleep = true
+        #expect(gov.decision.shouldAnimate == false)
+        #expect(gov.decision.pauseReasons.contains(.displayAsleep))
+
+        gov.inputs.isDisplayAsleep = false
+        gov.inputs.occludedDisplayIDs = [1]
+        #expect(gov.decision.shouldAnimate == false)
+        #expect(gov.decision.pauseReasons.contains(.allDisplaysOccluded))
+
+        gov.inputs.occludedDisplayIDs = []
+        gov.inputs.isLowPowerMode = true
+        #expect(gov.decision.shouldAnimate == true)
+        #expect(gov.decision.effectiveFPS <= 15)
     }
 }

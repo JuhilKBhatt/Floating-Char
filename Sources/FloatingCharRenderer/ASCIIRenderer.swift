@@ -39,6 +39,22 @@ public final class ASCIIRenderer {
         public var reserved: Float
     }
 
+    public struct ProceduralParams {
+        public var presetID: UInt32
+        public var time: Float
+        public var aspect: Float
+        public var reserved0: Float
+        public var reserved1: SIMD4<Float>
+
+        public init(presetID: UInt32, time: Float, aspect: Float) {
+            self.presetID = presetID
+            self.time = time
+            self.aspect = aspect
+            self.reserved0 = 0
+            self.reserved1 = .zero
+        }
+    }
+
     public let device: MTLDevice
     public let commandQueue: MTLCommandQueue
     public let atlasBuilder: GlyphAtlasBuilder
@@ -46,7 +62,10 @@ public final class ASCIIRenderer {
     private let vertexFunction: MTLFunction
     private let fragmentFunctions: [SourceVariant: MTLFunction]
     private let cellComputePipelines: [SourceVariant: MTLComputePipelineState]
+    private let proceduralFragmentFunction: MTLFunction
+    private let proceduralComputePipeline: MTLComputePipelineState
     private var pipelineCache: [PipelineKey: MTLRenderPipelineState] = [:]
+    private var proceduralPipelineCache: [MTLPixelFormat: MTLRenderPipelineState] = [:]
     private let sourceSampler: MTLSamplerState
     private let glyphSampler: MTLSamplerState
     private let dummyMaskTexture: MTLTexture
@@ -106,19 +125,23 @@ public final class ASCIIRenderer {
               let frag2D = library.makeFunction(name: "asciiFragment"),
               let fragNV12 = library.makeFunction(name: "asciiFragmentNV12"),
               let fragArray = library.makeFunction(name: "asciiFragmentArray"),
+              let fragProcedural = library.makeFunction(name: "asciiFragmentProcedural"),
               let comp2D = library.makeFunction(name: "asciiCellCompute"),
               let compNV12 = library.makeFunction(name: "asciiCellComputeNV12"),
-              let compArray = library.makeFunction(name: "asciiCellComputeArray") else {
+              let compArray = library.makeFunction(name: "asciiCellComputeArray"),
+              let compProcedural = library.makeFunction(name: "proceduralCellCompute") else {
             throw RendererError.pipelineCreationFailed("Missing shader entry points")
         }
 
         let compute2D: MTLComputePipelineState
         let computeNV12: MTLComputePipelineState
         let computeArray: MTLComputePipelineState
+        let computeProcedural: MTLComputePipelineState
         do {
             compute2D = try resolvedDevice.makeComputePipelineState(function: comp2D)
             computeNV12 = try resolvedDevice.makeComputePipelineState(function: compNV12)
             computeArray = try resolvedDevice.makeComputePipelineState(function: compArray)
+            computeProcedural = try resolvedDevice.makeComputePipelineState(function: compProcedural)
         } catch {
             throw RendererError.pipelineCreationFailed("Compute pipeline failed: \(error)")
         }
@@ -157,6 +180,8 @@ public final class ASCIIRenderer {
             .nv12Array: computeNV12,
             .rgbaArray: computeArray
         ]
+        self.proceduralFragmentFunction = fragProcedural
+        self.proceduralComputePipeline = computeProcedural
         self.sourceSampler = srcSampler
         self.glyphSampler = glySampler
 
@@ -187,6 +212,24 @@ public final class ASCIIRenderer {
             for variant in [SourceVariant.texture2D, .nv12Array, .rgbaArray] {
                 _ = try pipelineState(for: fmt, variant: variant)
             }
+            _ = try proceduralPipelineState(for: fmt)
+        }
+    }
+
+    private func proceduralPipelineState(for pixelFormat: MTLPixelFormat) throws -> MTLRenderPipelineState {
+        if let cached = proceduralPipelineCache[pixelFormat] {
+            return cached
+        }
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.vertexFunction = vertexFunction
+        descriptor.fragmentFunction = proceduralFragmentFunction
+        descriptor.colorAttachments[0].pixelFormat = pixelFormat
+        do {
+            let state = try device.makeRenderPipelineState(descriptor: descriptor)
+            proceduralPipelineCache[pixelFormat] = state
+            return state
+        } catch {
+            throw RendererError.pipelineCreationFailed("Procedural pipeline failed for \(pixelFormat): \(error)")
         }
     }
 
@@ -479,6 +522,173 @@ public final class ASCIIRenderer {
             maskSliceIndex: maskSliceIndex,
             maskSliceIndex1: maskSliceIndex1,
             maskBlend: maskBlend,
+            renderPassDescriptor: pass,
+            drawable: nil,
+            viewportSize: CGSize(width: width, height: height),
+            backingScaleFactor: backingScaleFactor,
+            outputPixelFormat: targetFormat,
+            viewportRegion: viewportRegion,
+            framingViewportSize: framingViewportSize,
+            config: config,
+            waitUntilCompleted: true
+        )
+        return target
+    }
+
+    /// Encodes a pure-GPU procedural preset wallpaper (zero source texture / 0 MB media RAM)
+    /// into a single `MTLCommandBuffer`.
+    public func renderProcedural(
+        preset: BuiltInWallpaperPreset,
+        time: Double,
+        renderPassDescriptor: MTLRenderPassDescriptor,
+        drawable: MTLDrawable?,
+        viewportSize: CGSize,
+        backingScaleFactor: CGFloat = 2.0,
+        outputPixelFormat: MTLPixelFormat = .bgr10a2Unorm,
+        viewportRegion: ViewportRegion = .full,
+        framingViewportSize: CGSize? = nil,
+        config: ASCIIVisualConfig,
+        waitUntilCompleted: Bool = false,
+        completion: (@Sendable (Double) -> Void)? = nil
+    ) throws {
+        guard let commandBuffer = commandQueue.makeCommandBuffer() else {
+            completion?(0)
+            throw RendererError.commandBufferFailed
+        }
+
+        let pipeline = try proceduralPipelineState(for: outputPixelFormat)
+        let scale = max(1.0, Double(backingScaleFactor))
+        let cellPixelWidth = max(2.0, config.cellWidth * scale)
+        let metrics = ASCIIGridCalculator.gridMetrics(
+            viewportSize: viewportSize,
+            cellWidth: cellPixelWidth
+        )
+        let effectiveCellSize = CGSize(
+            width: cellPixelWidth,
+            height: cellPixelWidth * ASCIIGridCalculator.defaultCellAspectRatio
+        )
+        let columns = max(1, Int(ceil(Double(metrics.viewportSize.width) / Double(effectiveCellSize.width))))
+        let rows = max(1, Int(ceil(Double(metrics.viewportSize.height) / Double(effectiveCellSize.height))))
+
+        let atlasKey = GlyphAtlasKey(
+            characters: BuiltInWallpaperPreset.proceduralGlyphRamp,
+            fontName: config.fontName
+        )
+        let atlas = try resolveAtlas(for: atlasKey)
+        let grids = try cellGrids(columns: columns, rows: rows)
+
+        let framingSize = framingViewportSize ?? metrics.viewportSize
+        let aspect = Float(max(0.25, framingSize.width / max(1.0, framingSize.height)))
+
+        var uniforms = ASCIIUniforms(
+            viewportSize: metrics.viewportSize,
+            cellSize: effectiveCellSize,
+            uvTransform: UVTransform(scaleX: 1, scaleY: 1),
+            viewportRegion: viewportRegion,
+            glyphCount: atlas.glyphCount,
+            config: config
+        )
+        var procParams = ProceduralParams(
+            presetID: preset.shaderID,
+            time: Float(max(0, time)),
+            aspect: aspect
+        )
+
+        guard let computeEncoder = commandBuffer.makeComputeCommandEncoder() else {
+            completion?(0)
+            throw RendererError.commandBufferFailed
+        }
+        computeEncoder.setComputePipelineState(proceduralComputePipeline)
+        computeEncoder.setTexture(grids.colorGrid, index: 0)
+        computeEncoder.setTexture(grids.metaGrid, index: 1)
+        computeEncoder.setBytes(&uniforms, length: MemoryLayout<ASCIIUniforms>.stride, index: 0)
+        computeEncoder.setBytes(&procParams, length: MemoryLayout<ProceduralParams>.stride, index: 1)
+        let threadsPerGroup = MTLSize(width: 8, height: 8, depth: 1)
+        let threadgroups = MTLSize(
+            width: (columns + 7) / 8,
+            height: (rows + 7) / 8,
+            depth: 1
+        )
+        computeEncoder.dispatchThreadgroups(threadgroups, threadsPerThreadgroup: threadsPerGroup)
+        computeEncoder.endEncoding()
+
+        guard let renderEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
+            completion?(0)
+            throw RendererError.commandBufferFailed
+        }
+        renderEncoder.setRenderPipelineState(pipeline)
+        renderEncoder.setFragmentTexture(atlas.texture, index: 1)
+        renderEncoder.setFragmentTexture(grids.colorGrid, index: 2)
+        renderEncoder.setFragmentTexture(grids.metaGrid, index: 3)
+        renderEncoder.setFragmentSamplerState(glyphSampler, index: 1)
+        renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<ASCIIUniforms>.stride, index: 0)
+        renderEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        renderEncoder.endEncoding()
+
+        if let completion {
+            commandBuffer.addCompletedHandler { cb in
+                let ms = (cb.gpuEndTime > cb.gpuStartTime && cb.gpuStartTime >= 0)
+                    ? (cb.gpuEndTime - cb.gpuStartTime) * 1000.0
+                    : 0
+                completion(ms)
+            }
+        }
+        if let drawable {
+            commandBuffer.present(drawable)
+        }
+        commandBuffer.commit()
+
+        if waitUntilCompleted {
+            commandBuffer.waitUntilCompleted()
+            if commandBuffer.status == .error {
+                throw RendererError.commandBufferFailed
+            }
+        }
+    }
+
+    /// Renders a procedural preset headlessly into a shared-memory `MTLTexture` for tests,
+    /// preview snapshots, and Lock Screen wallpaper sync.
+    public func renderProceduralOffscreen(
+        preset: BuiltInWallpaperPreset,
+        time: Double,
+        outputSize: CGSize,
+        backingScaleFactor: CGFloat = 1.0,
+        pixelFormat: MTLPixelFormat? = nil,
+        viewportRegion: ViewportRegion = .full,
+        framingViewportSize: CGSize? = nil,
+        config: ASCIIVisualConfig
+    ) throws -> MTLTexture {
+        let width = max(1, Int(outputSize.width.rounded()))
+        let height = max(1, Int(outputSize.height.rounded()))
+        let targetFormat = pixelFormat ?? Self.pixelFormat(for: config.colorDepth)
+
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: targetFormat,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.storageMode = .shared
+
+        guard let target = device.makeTexture(descriptor: descriptor) else {
+            throw RendererError.textureAllocationFailed
+        }
+
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColor(
+            red: config.backgroundColor.red,
+            green: config.backgroundColor.green,
+            blue: config.backgroundColor.blue,
+            alpha: 1
+        )
+
+        try renderProcedural(
+            preset: preset,
+            time: time,
             renderPassDescriptor: pass,
             drawable: nil,
             viewportSize: CGSize(width: width, height: height),

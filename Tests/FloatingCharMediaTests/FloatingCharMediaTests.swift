@@ -565,6 +565,8 @@ struct FloatingCharMediaTests {
                 }
                 provider.stop()
                 frameTexture = try #require(decoded, "Failed to decode video fixture: \(url.lastPathComponent)")
+            case .preset:
+                continue
             }
 
             let out = try renderer.renderOffscreen(

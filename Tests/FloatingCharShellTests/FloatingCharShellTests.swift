@@ -801,13 +801,13 @@ struct FloatingCharShellTests {
         #expect(store.loadPerDisplayPresets().isEmpty)
 
         store.savePrimaryPreset(.sakuraTree)
-        store.savePerDisplayPreset(.midnightAurora, forDisplayUUID: "disp-A")
-        store.savePerDisplayPreset(.digitalRain, forDisplayUUID: "disp-B")
+        store.savePerDisplayPreset(.aurora, forDisplayUUID: "disp-A")
+        store.savePerDisplayPreset(.hondaFireblade, forDisplayUUID: "disp-B")
 
         #expect(store.loadPrimaryPreset() == .sakuraTree)
         let perDisplay = store.loadPerDisplayPresets()
-        #expect(perDisplay["disp-A"] == .midnightAurora)
-        #expect(perDisplay["disp-B"] == .digitalRain)
+        #expect(perDisplay["disp-A"] == .aurora)
+        #expect(perDisplay["disp-B"] == .hondaFireblade)
 
         store.savePerDisplayPreset(nil, forDisplayUUID: "disp-A")
         #expect(store.loadPerDisplayPresets()["disp-A"] == nil)
@@ -844,14 +844,14 @@ struct FloatingCharShellTests {
         #expect(store.loadPrimaryPreset() == .sakuraTree)
 
         await coordinator.loadAdjacentMedia(offset: 1)
-        #expect(coordinator.currentPreset == .autumnGinkgo)
+        #expect(coordinator.currentPreset == .animeGirl)
         await coordinator.loadAdjacentMedia(offset: -1)
         #expect(coordinator.currentPreset == .sakuraTree)
 
         // Verify per-display preset assignment in Separate mode.
-        coordinator.selectPreset(.midnightAurora, forDisplayUUID: "ext-1")
-        #expect(coordinator.presetForDisplay("ext-1") == .midnightAurora)
-        #expect(store.loadPerDisplayPresets()["ext-1"] == .midnightAurora)
+        coordinator.selectPreset(.aurora, forDisplayUUID: "ext-1")
+        #expect(coordinator.presetForDisplay("ext-1") == .aurora)
+        #expect(store.loadPerDisplayPresets()["ext-1"] == .aurora)
 
         // Verify LockScreenWallpaperSync can render a procedural preset snapshot to PNG.
         let renderer = try ASCIIRenderer()

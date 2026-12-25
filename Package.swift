@@ -22,7 +22,9 @@ let package = Package(
             name: "FloatingCharRenderer",
             dependencies: ["FloatingCharCore"],
             resources: [
-                .copy("Resources/ASCIIShader.metal")
+                .copy("Resources/ASCIIShader.metal"),
+                .copy("Resources/anime_open.png"),
+                .copy("Resources/anime_closed.png")
             ]
         ),
         .target(

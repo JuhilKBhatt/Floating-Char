@@ -356,16 +356,18 @@ struct FloatingCharRendererTests {
         let size = CGSize(width: 640, height: 360)
 
         for preset in BuiltInWallpaperPreset.allCases {
+            let tA: Double = (preset == .animeGirl) ? 1.0 : 0.0
+            let tB: Double = (preset == .animeGirl) ? 3.65 : 2.0
             let frame0 = readBGRA(try renderer.renderProceduralOffscreen(
                 preset: preset,
-                time: 0.0,
+                time: tA,
                 outputSize: size,
                 pixelFormat: .bgra8Unorm,
                 config: cfg
             ))
             let frame1 = readBGRA(try renderer.renderProceduralOffscreen(
                 preset: preset,
-                time: 3.0,
+                time: tB,
                 outputSize: size,
                 pixelFormat: .bgra8Unorm,
                 config: cfg
@@ -392,10 +394,13 @@ struct FloatingCharRendererTests {
             }
 
             #expect(litPixels > 500, "Preset \(preset.rawValue) rendered too few lit pixels: \(litPixels)")
-            #expect(diffPixels > 100, "Preset \(preset.rawValue) did not animate between t=0 and t=3 (diff=\(diffPixels))")
+            #expect(diffPixels > 100, "Preset \(preset.rawValue) did not animate between t=\(tA) and t=\(tB) (diff=\(diffPixels))")
             if preset == .sakuraTree {
                 #expect(pinkPixels > 200, "Sakura Tree should feature dominant pink blossom pixels, got \(pinkPixels)")
             }
+            // Verify pure #000000 background corner pixels on all 4 curated presets.
+            #expect(frame0[0] == 0 && frame0[1] == 0 && frame0[2] == 0,
+                    "Preset \(preset.rawValue) top-left background pixel must be pure black")
         }
     }
 

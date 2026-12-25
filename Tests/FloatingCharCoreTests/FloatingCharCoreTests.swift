@@ -279,7 +279,7 @@ struct FloatingCharCoreTests {
     func highRefreshBrightnessAndSpanLayout() throws {
         #expect(ASCIIVisualConfig.fpsRange == 1...120)
         #expect(ASCIIVisualConfig.brightnessRange == -1.0...1.5)
-        #expect(AppVersion.marketing == "1.11.0")
+        #expect(AppVersion.marketing == "1.11.1")
         #expect(ASCIIVisualConfig.defaultMaxFPS == 30)
         #expect(ASCIIVisualConfig().maskMode == .subjectOnly)
         #expect(ASCIIMaskMode.full.shaderCode == 0)
@@ -287,8 +287,8 @@ struct FloatingCharCoreTests {
         #expect(ASCIIMaskMode.backgroundOnly.shaderCode == 2)
         #expect(ASCIIVisualConfig().syncLockScreenWallpaper == true)
         #expect(ASCIIVisualConfig().ramCacheBudgetMB == RAMFrameBankPlanner.defaultBudgetMB)
-        #expect(RAMFrameBankPlanner.defaultBudgetMB == 48)
-        #expect(RAMFrameBankPlanner.budgetRangeMB == 0...64)
+        #expect(RAMFrameBankPlanner.defaultBudgetMB == 64)
+        #expect(RAMFrameBankPlanner.budgetRangeMB == 0...96)
 
         var cfg = ASCIIVisualConfig(brightness: 1.2, maxFPS: 120)
         #expect(cfg.brightness == 1.2)
@@ -314,61 +314,74 @@ struct FloatingCharCoreTests {
         #expect(legacySel.mode == .manual)
     }
 
-    @Test("RAMFrameBankPlanner sizes videos (NV12) & GIFs deterministically within strict <=64 MB budgets")
+    @Test("RAMFrameBankPlanner enforces isotropic HD >=640px quality floor & falls back cleanly on long videos")
     func ramFrameBankPlanner() {
         #expect(RAMFrameBankPlanner.planVideo(naturalWidth: 1280, naturalHeight: 720, durationSeconds: 22, nominalFPS: 30, maxPlaybackFPS: 30, budgetMB: 0) == nil)
-        #expect(RAMFrameBankPlanner.planVideo(naturalWidth: 0, naturalHeight: 720, durationSeconds: 10, nominalFPS: 30, maxPlaybackFPS: 30, budgetMB: 48) == nil)
-        #expect(RAMFrameBankPlanner.planVideo(naturalWidth: 1280, naturalHeight: 720, durationSeconds: 0, nominalFPS: 30, maxPlaybackFPS: 30, budgetMB: 48) == nil)
+        #expect(RAMFrameBankPlanner.planVideo(naturalWidth: 0, naturalHeight: 720, durationSeconds: 10, nominalFPS: 30, maxPlaybackFPS: 30, budgetMB: 64) == nil)
+        #expect(RAMFrameBankPlanner.planVideo(naturalWidth: 1280, naturalHeight: 720, durationSeconds: 0, nominalFPS: 30, maxPlaybackFPS: 30, budgetMB: 64) == nil)
+        #expect(RAMFrameBankPlanner.verticalCompressionFactor == 1.0)
 
-        // 720p ~30fps 22s fits cleanly within 48 MB NV12 at stride 1.
-        let plan720 = RAMFrameBankPlanner.planVideo(
-            naturalWidth: 1280,
-            naturalHeight: 720,
-            durationSeconds: 22.17,
-            nominalFPS: 29.86,
+        // Short 8s 1080p ~30fps loop fits within 64 MB NV12 at crisp isotropic >=640x360.
+        let planShort = RAMFrameBankPlanner.planVideo(
+            naturalWidth: 1920,
+            naturalHeight: 1080,
+            durationSeconds: 8.0,
+            nominalFPS: 30.0,
             maxPlaybackFPS: 30,
-            budgetMB: 48
+            budgetMB: 64
         )
-        #expect(plan720 != nil)
-        if let plan720 {
-            #expect(plan720.frameStride == 1)
-            #expect(plan720.width % 2 == 0 && plan720.height % 2 == 0)
-            #expect(plan720.estimatedBytes <= 48 * 1024 * 1024)
-            #expect(plan720.width >= 320)
+        #expect(planShort != nil)
+        if let planShort {
+            #expect(planShort.width >= 640)
+            #expect(planShort.height >= 360)
+            #expect(planShort.width % 2 == 0 && planShort.height % 2 == 0)
+            #expect(planShort.estimatedBytes <= 64 * 1024 * 1024)
+            // Verify square-pixel isotropic aspect ratio (~16:9, zero 0.55x vertical squash).
+            let ratio = Double(planShort.width) / Double(planShort.height)
+            #expect(abs(ratio - (16.0 / 9.0)) < 0.05)
         }
 
-        // 4K 60fps 25s capped at 30fps chooses stride 2 and fits cleanly inside 48 MB NV12.
+        // 12s 4K 60fps capped at 30fps steps cleanly to stride 3 (20fps) to preserve crisp >=640x360 inside 96 MB.
         let plan4K = RAMFrameBankPlanner.planVideo(
             naturalWidth: 3840,
             naturalHeight: 2160,
-            durationSeconds: 24.87,
+            durationSeconds: 12.0,
             nominalFPS: 60.0,
             maxPlaybackFPS: 30,
-            budgetMB: 48
+            budgetMB: 96
         )
         #expect(plan4K != nil)
         if let plan4K {
-            #expect(plan4K.frameStride == 2)
+            #expect(plan4K.frameStride == 3)
             #expect(plan4K.effectiveFPS <= 30.01)
-            #expect(plan4K.estimatedBytes <= 48 * 1024 * 1024)
+            #expect(plan4K.width >= 640 && plan4K.height >= 360)
+            #expect(plan4K.estimatedBytes <= 96 * 1024 * 1024)
         }
 
-        // Extremely long 4K video exceeding budget/slice cap falls back to nil (live-stream fallback).
+        // Long 4K/HD video that would crush below 640px wide returns nil -> keeps native zero-copy streaming!
         #expect(RAMFrameBankPlanner.planVideo(
             naturalWidth: 3840,
             naturalHeight: 2160,
-            durationSeconds: 3600,
+            durationSeconds: 25.0,
+            nominalFPS: 30,
+            maxPlaybackFPS: 30,
+            budgetMB: 32
+        ) == nil)
+        #expect(RAMFrameBankPlanner.planVideo(
+            naturalWidth: 3840,
+            naturalHeight: 2160,
+            durationSeconds: 60.0,
             nominalFPS: 60,
             maxPlaybackFPS: 30,
-            budgetMB: 48
+            budgetMB: 96
         ) == nil)
 
         // GIF planning keeps small GIFs native and downscales oversized ones.
-        let gifSmall = RAMFrameBankPlanner.planGIF(width: 240, height: 180, frameCount: 30, budgetMB: 48)
+        let gifSmall = RAMFrameBankPlanner.planGIF(width: 240, height: 180, frameCount: 30, budgetMB: 64)
         #expect(gifSmall?.width == 240 && gifSmall?.height == 180)
         #expect(RAMFrameBankPlanner.planGIF(width: 480, height: 270, frameCount: 50, budgetMB: 0) == nil)
 
-        // Config clamps legacy oversized budgets (e.g. 384 MB) down to 64 MB max.
+        // Config clamps legacy oversized budgets (e.g. 384 MB) down to 96 MB max.
         let clamped = ASCIIVisualConfig(ramCacheBudgetMB: 384)
         #expect(clamped.ramCacheBudgetMB == RAMFrameBankPlanner.budgetRangeMB.upperBound)
     }

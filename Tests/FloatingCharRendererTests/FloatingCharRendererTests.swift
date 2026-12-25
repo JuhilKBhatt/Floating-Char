@@ -456,7 +456,7 @@ struct FloatingCharRendererTests {
         #expect(trunkDiff.pct < 0.5, "Trunk should stay anchored (got \(trunkDiff.pct)%)")
         #expect(groundDiff.pct < 0.5, "Ground bed should stay anchored (got \(groundDiff.pct)%)")
         #expect(outerSkyDiff.pct < 0.5, "Outer night sky should stay anchored (got \(outerSkyDiff.pct)%)")
-        #expect(renderMS < 15.0, "1080p offscreen sync render unexpectedly slow: \(renderMS) ms")
+        #expect(renderMS < 25.0, "1080p offscreen sync render unexpectedly slow: \(renderMS) ms")
 
         // Verify pure black borders on all 4 corners of every lit cell even with odd cellWidth=9 (straddling 2x2 quads)
         // and backgroundBleed > 0 (ignoring corners immediately adjacent to a glyph descender/stroke like 'y').

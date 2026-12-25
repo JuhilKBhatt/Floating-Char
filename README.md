@@ -4,7 +4,7 @@
 
 Built with **Swift 6**, **Metal**, **SwiftUI**, and **AppKit** — zero external dependencies, strict **< 200 MB RAM** footprint, and low CPU/battery impact.
 
-![Version](https://img.shields.io/badge/version-1.11.0-blue)
+![Version](https://img.shields.io/badge/version-1.11.1-blue)
 ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-6.0-orange)
 ![License](https://img.shields.io/badge/license-Apache%202.0-green)
@@ -35,7 +35,7 @@ Built with **Swift 6**, **Metal**, **SwiftUI**, and **AppKit** — zero external
   - **Automatic** (all connected monitors, including hot-plugs) or **Manual** per-display ON/OFF toggles keyed by stable hardware UUID (turning a monitor off tears down its window to reveal the native wallpaper at 0% GPU cost).
   - **Mirror**, **Span** (one continuous wallpaper overlapped seamlessly across multiple displays via normalized UV slicing), and **Per Display** (independent photo/GIF/video sessions per monitor).
 - **Battery, Thermal & Memory Governance**
-  - **Under 200 MB Total RAM**: Default `48 MB` NV12 RAM Replay Cache (presets: `Off / 24M / 32M / 48M / 64M`, hard-capped at `64 MB`) + double-buffered `CAMetalLayer` drawables.
+  - **Under 200 MB Total RAM**: Default `64 MB` isotropic NV12 RAM Replay Cache (`>= 640 px` HD quality floor, zero vertical squashing; presets: `Off / 32M / 48M / 64M / 96M`). Long HD/4K videos that cannot fit at `>= 640×360` within budget automatically stay on full-resolution zero-copy `VideoFrameProvider` instead of degrading quality.
   - **Up to 120 Hz ProMotion**: `NSScreen.displayLink` driver defaulting to `30 Hz`, paced strictly to `min(effectiveFPS, sourceNativeFPS)`.
   - **Smart Pausing**: Automatically pauses on display sleep, screen lock, `>= 85%` usable desktop occlusion (excluding Menu Bar and Dock via `NSScreen.visibleFrame` + `CGWindowListCopyWindowInfo` — no Screen Recording permission required; reacts immediately on app/Space switches and suspends polling when idle), and throttles to `<= 15 FPS` (or pauses) in Low Power Mode.
 - **Lock Screen Sync, Launch at Login & Live Diagnostics**

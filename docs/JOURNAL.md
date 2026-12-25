@@ -27,8 +27,8 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.10.1 Calm Tree-in-the-Wind Motion Fix Complete**: Eliminated full-screen optical flow and glyph strobing in **Sakura Tree** and **Autumn Ginkgo** presets. Trunk, roots, ground petal bed, and subtle night sky stars now stay 100% anchored while the canopy gently sways via a slow traveling breeze wave (`~1–2` cells at outer tips, zero strobing) and **36 independent falling petals** drift along staggered curved arcs. Quantitatively verified at `1920×1080` (`totalDiff=1.06%`, `canopy=3.40%`, `trunk=0.41%`, `ground=0.28%`, `outerSky=0.01%` per `0.5s`, **`~1.1–1.2 ms/frame`**). **58/58 tests passing.**
-- Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.10.1.dmg`.
+- **v1.11.0 Curated High-Quality Built-in Presets Complete**: Replaced the preset gallery with **Sakura Tree** (calm swaying cherry blossoms & 36 drifting petals), **Anime Girl** (pixel-aligned open/closed portrait with natural blinking & double-blink cycle, bundled at `~460 KB` total), **Aurora** (3-ribbon emerald/cyan/violet northern lights, alpine ridges & lake reflections), and **Honda Fireblade** (real-time 3D GPU-rendered **Honda CBR1000RR-R Fireblade SP** spinning 360° in HRC Red/White/Blue tricolor livery with hollow 5-Y-spoke gold rims, Öhlins USD forks, twin-slit LED headlights & titanium exhaust). All 4 presets render on pure `#000000` black with zero mipmap border seams at **`1.19–1.40 ms/frame` (`1920×1080`)**. **58/58 tests passing.**
+- Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.11.0.dmg`.
 - Next candidates (Post-v1 roadmap): Developer ID notarization & Homebrew Cask, drag-and-drop playlists, and background color controls.
 
 ---
@@ -45,6 +45,14 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-25 — v1.11.0 Curated High-Quality Presets (Sakura Tree, Anime Girl, Aurora, Honda Fireblade)
+- **Completed** (`feature/curated-presets-v2`):
+  - **Preset Roster (`BuiltInWallpaperPreset.swift`, `AppVersion.swift`, `StyleControlsView.swift`)**: Set presets to **Sakura Tree**, **Anime Girl** (blinking), **Aurora**, and **Honda Fireblade** (360° spinning), added pure deterministic `animeBlinkClosedFactor(at:)` (natural `3.8s` blink + double-blink on every 3rd cycle), and bumped to `1.11.0`.
+  - **Anime Girl (Blinking)**: Generated pixel-aligned 16:9 studio-lit portrait pair (`anime_open.png` `232 KB`, `anime_closed.png` `230 KB`, resized to `768×432`, near-black compression noise crushed to pure `#000000`) bundled via `Package.swift` and `scripts/build-dmg.sh`.
+  - **Honda Fireblade 3D Turntable (`Fireblade3DRenderer.swift`, `ASCIIShader.metal`)**: Built a smooth-shaded procedural **CBR1000RR-R Fireblade SP** 3D mesh (HRC Red/White/Blue tricolor fairings, hollow 5-Y-spoke forged gold rims, open brake rotor rings + gold calipers, Öhlins gold USD forks, twin-slit emissive white LED headlights, aerodynamic winglets, inline-4 engine & braced swingarm, upswept tail with emissive ruby LED tail light, high-mount titanium exhaust) rendered with 3-point studio lighting + Fresnel rim glow on pure `#000000` black.
+  - **Aurora Upgrade (`ASCIIShader.metal`)**: Added 3 flowing layered curtains (emerald → mint → cyan → violet spires), sharper alpine silhouettes with cyan rim glow, twinkling stars, and subtle water reflections.
+  - **Verification**: Visually inspected `1920×1080` renders of all 4 presets (`sakura_v2`, `anime_open_ascii`, `anime_closed_ascii`, `aurora_v2`, `fireblade_side`, `fireblade_front34`, `fireblade_rear34`) — **1.19–1.40 ms/frame**. Polished hollow wheel rims & turntable framing (`eye.z = 3.65`). **58/58 tests passing.** Rebuilt `dist/Floating-Char-1.11.0.dmg`.
 
 ### 2026-12-25 — v1.10.1 Calm Tree-in-the-Wind Motion Fix & Pure Black Preset Background
 - **Root Cause**: The initial procedural tree presets shifted all 4 falling-petal grid layers in lockstep across the whole screen, swayed the entire trunk/canopy back and forth rigidly at `2.05 rad/s`, fed a per-cell `sin(time * 2.3)` shimmer into `glyphIdx` (causing full-screen optical flow and strobing), and mixed `rgb * 0.45` into `cellMetaGrid` (drawing visible tinted boxes behind glyphs).

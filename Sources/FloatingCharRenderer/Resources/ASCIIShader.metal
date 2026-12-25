@@ -1114,53 +1114,78 @@ static inline void evaluateAuroraPreset(
     outGlyph = 0.0;
     outUnderlayScale = 0.0;
 
-    // Distant mountain ridge silhouette at bottom
-    float ridge1 = 0.80 - 0.10 * sin(x * 2.4 + 0.6) - 0.055 * cos(x * 5.1) - 0.025 * sin(x * 11.3);
-    float ridge2 = 0.87 - 0.06 * cos(x * 3.7 + 1.4) - 0.03 * sin(x * 8.4);
+    // Distant layered alpine mountain ridges with crisp cyan rim glow
+    float ridge1 = 0.74 - 0.11 * sin(x * 2.1 + 0.5) - 0.065 * cos(x * 4.7 - 0.4) - 0.028 * sin(x * 10.2);
+    float ridge2 = 0.81 - 0.075 * cos(x * 3.2 + 1.2) - 0.036 * sin(x * 7.9);
+    float lakeY = 0.845;
+
+    // Subtle reflective northern-lights water ripples below the mountain line
+    if (y >= lakeY) {
+        float ry = (y - lakeY) / (1.0 - lakeY);
+        float ripple = 0.5 + 0.5 * sin(y * 120.0 + time * 1.4 + fbm2D(float2(x * 5.0, y * 16.0)) * 4.0);
+        float reflectionEnv = exp(-pow(x - 0.90, 2.0) * 1.25) * (1.0 - ry * 0.45);
+        float reflIntensity = reflectionEnv * ripple;
+        if (reflIntensity > 0.24) {
+            float3 rCol = ramp4(
+                float3(0.05, 0.22, 0.30),
+                float3(0.08, 0.62, 0.52),
+                float3(0.20, 0.72, 0.88),
+                float3(0.56, 0.34, 0.86),
+                clamp(ry * 0.7 + ripple * 0.3, 0.0, 1.0)
+            );
+            outRGB = applyPresetColorMode(rCol * (0.45 + 0.65 * reflIntensity), reflIntensity, uniforms);
+            outGlyph = (reflIntensity > 0.62) ? 45.0 : ((reflIntensity > 0.42) ? 43.0 : 47.0);
+        }
+        return;
+    }
 
     if (y > ridge2) {
-        outRGB = applyPresetColorMode(float3(0.10, 0.14, 0.24), 0.18, uniforms);
-        outGlyph = (cellSeed > 0.62) ? 43.0 : (cellSeed > 0.34 ? 44.0 : 47.0);
+        outRGB = applyPresetColorMode(float3(0.09, 0.13, 0.22), 0.16, uniforms);
+        outGlyph = (cellSeed > 0.60) ? 43.0 : (cellSeed > 0.34 ? 44.0 : 47.0);
         return;
     }
     if (y > ridge1) {
-        float edgeGlow = smoothstep(0.045, 0.0, y - ridge1);
-        outRGB = applyPresetColorMode(mix(float3(0.09, 0.15, 0.26), float3(0.24, 0.60, 0.66), edgeGlow), 0.22 + edgeGlow * 0.32, uniforms);
-        outGlyph = (edgeGlow > 0.40) ? 45.0 : (cellSeed > 0.52 ? 4.0 : (cellSeed > 0.28 ? 49.0 : 0.0));
+        float edgeGlow = smoothstep(0.042, 0.0, y - ridge1);
+        outRGB = applyPresetColorMode(mix(float3(0.08, 0.14, 0.24), float3(0.26, 0.76, 0.78), edgeGlow), 0.20 + edgeGlow * 0.38, uniforms);
+        outGlyph = (edgeGlow > 0.38) ? 45.0 : (cellSeed > 0.50 ? 4.0 : (cellSeed > 0.28 ? 49.0 : 0.0));
         return;
     }
 
-    // Multi-ribbon flowing aurora curtains with vertical shimmer streaks
-    float waveA = 0.32 + 0.09 * sin(x * 1.9 + time * 0.32) + 0.045 * cos(x * 3.8 - time * 0.48);
-    float waveB = 0.44 + 0.08 * cos(x * 1.5 - time * 0.26 + 1.2) + 0.04 * sin(x * 4.2 + time * 0.38);
+    // 3 flowing layered aurora curtains (emerald base -> luminous cyan -> violet-magenta spires)
+    float waveA = 0.26 + 0.085 * sin(x * 1.85 + time * 0.28) + 0.040 * cos(x * 3.7 - time * 0.40);
+    float waveB = 0.40 + 0.075 * cos(x * 1.45 - time * 0.24 + 1.1) + 0.036 * sin(x * 4.1 + time * 0.32);
+    float waveC = 0.53 + 0.055 * sin(x * 2.35 + time * 0.18 + 2.4);
 
-    float bandA = exp(-pow((y - waveA) / 0.14, 2.0) * 2.1);
-    float bandB = exp(-pow((y - waveB) / 0.13, 2.0) * 2.3);
-    float curtainStreaks = 0.48 + 0.52 * sin(x * 26.0 + fbm2D(float2(x * 4.0 + time * 0.15, y * 1.2)) * 5.0);
-    float rays = (0.50 + 0.50 * fbm2D(float2(x * 8.5 + time * 0.22, y * 1.6 - time * 0.12))) * (0.65 + 0.35 * curtainStreaks);
-    float intensity = clamp((bandA + bandB * 0.88) * rays, 0.0, 1.0);
+    float bandA = exp(-pow((y - waveA) / 0.135, 2.0) * 1.9);
+    float bandB = exp(-pow((y - waveB) / 0.125, 2.0) * 2.1);
+    float bandC = exp(-pow((y - waveC) / 0.105, 2.0) * 2.5);
 
-    if (intensity > 0.10) {
-        float verticalHue = smoothstep(waveA + 0.10, waveA - 0.16, y);
-        float colorMix = clamp(bandB * 0.42 + verticalHue * 0.65, 0.0, 1.0);
+    // Tall vertical magnetic curtain rays
+    float rayNoise = fbm2D(float2(x * 9.2 + time * 0.16, y * 1.4 - time * 0.08));
+    float rayStripes = 0.42 + 0.58 * sin(x * 32.0 + rayNoise * 6.0);
+    float verticalTaper = smoothstep(0.02, 0.16, y) * smoothstep(ridge1, ridge1 - 0.14, y);
+    float intensity = clamp((bandA * 0.95 + bandB * 0.90 + bandC * 0.58) * (0.48 + 0.52 * rayNoise) * (0.62 + 0.38 * rayStripes) * verticalTaper, 0.0, 1.0);
+
+    if (intensity > 0.09) {
+        float verticalHue = smoothstep(0.54, 0.12, y);
+        float colorMix = clamp(verticalHue * 0.72 + bandA * 0.22 - bandC * 0.24, 0.0, 1.0);
         float3 col = ramp4(
-            float3(0.06, 0.38, 0.36),
-            float3(0.10, 0.90, 0.64),
-            float3(0.28, 0.82, 0.98),
-            float3(0.76, 0.38, 1.00),
+            float3(0.06, 0.78, 0.48), // bright emerald lower hem
+            float3(0.10, 0.96, 0.72), // electric aurora mint-green
+            float3(0.24, 0.80, 1.00), // luminous Arctic cyan
+            float3(0.78, 0.34, 1.00), // glowing violet-magenta upper spires
             colorMix
         );
-        outRGB = applyPresetColorMode(col * (0.50 + 1.05 * intensity), intensity, uniforms);
-        float gPick = clamp(intensity * 0.72 + (cellSeed - 0.5) * 0.38, 0.0, 1.0);
-        outGlyph = (gPick < 0.22) ? 4.0 : (gPick < 0.44 ? 1.0 : (gPick < 0.62 ? 5.0 : (gPick < 0.78 ? 14.0 : (gPick < 0.90 ? 17.0 : 31.0))));
-        outUnderlayScale = intensity * 0.14;
+        outRGB = applyPresetColorMode(col * (0.58 + 1.05 * intensity), intensity, uniforms);
+        float gPick = clamp(intensity * 0.72 + (cellSeed - 0.5) * 0.36, 0.0, 1.0);
+        outGlyph = (gPick < 0.20) ? 4.0 : (gPick < 0.44 ? 1.0 : (gPick < 0.62 ? 5.0 : (gPick < 0.78 ? 14.0 : (gPick < 0.90 ? 17.0 : 31.0))));
         return;
     }
 
-    // Twinkling starfield in dark upper sky
-    if (cellSeed > 0.978) {
-        float twinkle = 0.55 + 0.45 * sin(time * (1.8 + cellSeed * 4.0) + cellSeed * 90.0);
-        outRGB = applyPresetColorMode(mix(float3(0.70, 0.82, 1.0), float3(1.0, 0.96, 0.90), fract(cellSeed * 41.0)) * twinkle, twinkle, uniforms);
+    // Crisp stationary twinkling night-sky starfield
+    if (cellSeed > 0.976) {
+        float twinkle = 0.58 + 0.42 * sin(time * (1.2 + fract(cellSeed * 7.0) * 1.5) + cellSeed * 90.0);
+        outRGB = applyPresetColorMode(mix(float3(0.72, 0.84, 1.0), float3(1.0, 0.96, 0.90), fract(cellSeed * 41.0)) * twinkle, twinkle, uniforms);
         outGlyph = (twinkle > 0.78) ? 36.0 : (twinkle > 0.55 ? 38.0 : 33.0);
     }
 }
@@ -1284,4 +1309,71 @@ fragment float4 asciiFragmentProcedural(
         return float4(float3(meta.rgb), 1.0);
     }
     return float4(float3(mix(meta.rgb, cellColor.rgb, glyphAlpha)), 1.0);
+}
+
+// MARK: - 3D Honda CBR1000RR-R Fireblade Turntable Shader
+
+struct FirebladeVertexIn {
+    float3 position [[attribute(0)]];
+    float3 normal [[attribute(1)]];
+    float3 color [[attribute(2)]];
+    float emissive [[attribute(3)]];
+};
+
+struct FirebladeUniforms {
+    float4x4 modelViewProjection;
+    float4x4 modelMatrix;
+    float4x4 normalMatrix;
+    float4 cameraPos;
+};
+
+struct FirebladeVertexOut {
+    float4 position [[position]];
+    float3 worldPos;
+    float3 worldNormal;
+    float3 color;
+    float emissive;
+};
+
+vertex FirebladeVertexOut firebladeVertex(
+    FirebladeVertexIn in [[stage_in]],
+    constant FirebladeUniforms& u [[buffer(1)]]
+) {
+    FirebladeVertexOut out;
+    out.position = u.modelViewProjection * float4(in.position, 1.0);
+    out.worldPos = (u.modelMatrix * float4(in.position, 1.0)).xyz;
+    out.worldNormal = normalize((u.normalMatrix * float4(in.normal, 0.0)).xyz);
+    out.color = in.color;
+    out.emissive = in.emissive;
+    return out;
+}
+
+fragment float4 firebladeFragment(
+    FirebladeVertexOut in [[stage_in]],
+    constant FirebladeUniforms& u [[buffer(1)]]
+) {
+    if (in.emissive > 0.5) {
+        return float4(in.color * 1.25, 1.0);
+    }
+    float3 N = normalize(in.worldNormal);
+    float3 V = normalize(u.cameraPos.xyz - in.worldPos);
+    // Double-sided lighting safety for thin fairing/fender edges
+    if (dot(N, V) < 0.0) { N = -N; }
+
+    float3 keyDir  = normalize(float3( 0.55, 0.72, 0.65));
+    float3 rimDir  = normalize(float3(-0.75, 0.45, -0.50));
+    float3 fillDir = normalize(float3( 0.10, -0.60, 0.70));
+
+    float keyDiff  = max(dot(N, keyDir), 0.0);
+    float rimDiff  = max(dot(N, rimDir), 0.0);
+    float fillDiff = max(dot(N, fillDir), 0.0);
+
+    float3 H = normalize(keyDir + V);
+    float spec = pow(max(dot(N, H), 0.0), 36.0) * 0.65;
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.8) * 0.52;
+
+    float3 lit = in.color * (0.28 + 0.85 * keyDiff + 0.24 * fillDiff)
+               + float3(0.75, 0.90, 1.00) * (0.42 * rimDiff + fresnel)
+               + float3(1.00, 0.98, 0.95) * spec;
+    return float4(clamp(lit, 0.0, 1.0), 1.0);
 }

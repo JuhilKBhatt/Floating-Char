@@ -1,6 +1,7 @@
 import CoreGraphics
 import FloatingCharCore
 import Foundation
+import ImageIO
 import Metal
 
 /// Two-pass Metal ASCII renderer:
@@ -59,6 +60,7 @@ public final class ASCIIRenderer {
     public let commandQueue: MTLCommandQueue
     public let atlasBuilder: GlyphAtlasBuilder
 
+    private let shaderLibrary: MTLLibrary
     private let vertexFunction: MTLFunction
     private let fragmentFunctions: [SourceVariant: MTLFunction]
     private let cellComputePipelines: [SourceVariant: MTLComputePipelineState]
@@ -69,6 +71,11 @@ public final class ASCIIRenderer {
     private let sourceSampler: MTLSamplerState
     private let glyphSampler: MTLSamplerState
     private let dummyMaskTexture: MTLTexture
+
+    // Lazily initialized preset resources (0 MB until user selects that preset).
+    private var firebladeRenderer: Fireblade3DRenderer?
+    private var animeOpenTexture: MTLTexture?
+    private var animeClosedTexture: MTLTexture?
 
     private static let maxCachedGrids = 4
     private var cellGridCache: [CellGridKey: CellGridTextures] = [:]
@@ -86,20 +93,25 @@ public final class ASCIIRenderer {
         }
     }
 
-    /// Resolves `ASCIIShader.metal` safely both inside a standalone `.app` bundle
+    /// Resolves a bundled resource safely both inside a standalone `.app` bundle
     /// (`Contents/Resources/`) and when executed directly via SwiftPM (`Bundle.module`).
-    static func locateShaderURL() -> URL? {
+    static func locateResourceURL(named name: String, extension ext: String) -> URL? {
+        let filename = "\(name).\(ext)"
         if let resourceURL = Bundle.main.resourceURL {
             let candidates = [
-                resourceURL.appendingPathComponent("ASCIIShader.metal"),
-                resourceURL.appendingPathComponent("FloatingChar_FloatingCharRenderer.bundle/Contents/Resources/ASCIIShader.metal"),
-                resourceURL.appendingPathComponent("FloatingChar_FloatingCharRenderer.bundle/ASCIIShader.metal")
+                resourceURL.appendingPathComponent(filename),
+                resourceURL.appendingPathComponent("FloatingChar_FloatingCharRenderer.bundle/Contents/Resources/\(filename)"),
+                resourceURL.appendingPathComponent("FloatingChar_FloatingCharRenderer.bundle/\(filename)")
             ]
             for url in candidates where FileManager.default.fileExists(atPath: url.path) {
                 return url
             }
         }
-        return Bundle.module.url(forResource: "ASCIIShader", withExtension: "metal")
+        return Bundle.module.url(forResource: name, withExtension: ext)
+    }
+
+    static func locateShaderURL() -> URL? {
+        locateResourceURL(named: "ASCIIShader", extension: "metal")
     }
 
     public init(device: MTLDevice? = MTLCreateSystemDefaultDevice()) throws {
@@ -169,6 +181,7 @@ public final class ASCIIRenderer {
         self.device = resolvedDevice
         self.commandQueue = queue
         self.atlasBuilder = GlyphAtlasBuilder(device: resolvedDevice, commandQueue: queue)
+        self.shaderLibrary = library
         self.vertexFunction = vertexFunc
         self.fragmentFunctions = [
             .texture2D: frag2D,
@@ -535,8 +548,73 @@ public final class ASCIIRenderer {
         return target
     }
 
-    /// Encodes a pure-GPU procedural preset wallpaper (zero source texture / 0 MB media RAM)
-    /// into a single `MTLCommandBuffer`.
+    private func loadBundledPNGTexture(named name: String) throws -> MTLTexture {
+        guard let url = Self.locateResourceURL(named: name, extension: "png"),
+              let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+            throw RendererError.shaderResourceMissing
+        }
+        let width = cgImage.width
+        let height = cgImage.height
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            throw RendererError.textureAllocationFailed
+        }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        desc.storageMode = .shared
+        guard let tex = device.makeTexture(descriptor: desc) else {
+            throw RendererError.textureAllocationFailed
+        }
+        tex.replace(
+            region: MTLRegionMake2D(0, 0, width, height),
+            mipmapLevel: 0,
+            withBytes: pixels,
+            bytesPerRow: bytesPerRow
+        )
+        return tex
+    }
+
+    private func resolveAnimeTextures() throws -> (open: MTLTexture, closed: MTLTexture) {
+        if let open = animeOpenTexture, let closed = animeClosedTexture {
+            return (open, closed)
+        }
+        let open = try loadBundledPNGTexture(named: "anime_open")
+        let closed = try loadBundledPNGTexture(named: "anime_closed")
+        self.animeOpenTexture = open
+        self.animeClosedTexture = closed
+        return (open, closed)
+    }
+
+    private func resolveFirebladeRenderer() throws -> Fireblade3DRenderer {
+        if let existing = firebladeRenderer {
+            return existing
+        }
+        let created = try Fireblade3DRenderer(device: device, library: shaderLibrary)
+        self.firebladeRenderer = created
+        return created
+    }
+
+    /// Encodes a built-in wallpaper preset (`sakuraTree`, `animeGirl`, `aurora`, or `hondaFireblade`)
+    /// directly onto the target drawable on a pure `#000000` black background.
     public func renderProcedural(
         preset: BuiltInWallpaperPreset,
         time: Double,
@@ -551,6 +629,56 @@ public final class ASCIIRenderer {
         waitUntilCompleted: Bool = false,
         completion: (@Sendable (Double) -> Void)? = nil
     ) throws {
+        // Pure-black background & zero colored underlay across every built-in preset.
+        var pureConfig = config
+        pureConfig.backgroundBleed = 0
+        pureConfig.maskMode = .full
+        pureConfig.backgroundColor = .black
+
+        if preset == .animeGirl {
+            let textures = try resolveAnimeTextures()
+            let isBlinking = BuiltInWallpaperPreset.animeBlinkClosedFactor(at: time) >= 0.5
+            try render(
+                sourceTexture: isBlinking ? textures.closed : textures.open,
+                renderPassDescriptor: renderPassDescriptor,
+                drawable: drawable,
+                viewportSize: viewportSize,
+                backingScaleFactor: backingScaleFactor,
+                outputPixelFormat: outputPixelFormat,
+                viewportRegion: viewportRegion,
+                framingViewportSize: framingViewportSize,
+                config: pureConfig,
+                waitUntilCompleted: waitUntilCompleted,
+                completion: completion
+            )
+            return
+        }
+
+        if preset == .hondaFireblade {
+            let bikeRenderer = try resolveFirebladeRenderer()
+            guard let preCB = commandQueue.makeCommandBuffer() else {
+                completion?(0)
+                throw RendererError.commandBufferFailed
+            }
+            let bikeTexture = try bikeRenderer.encode(into: preCB, time: time)
+            preCB.commit()
+
+            try render(
+                sourceTexture: bikeTexture,
+                renderPassDescriptor: renderPassDescriptor,
+                drawable: drawable,
+                viewportSize: viewportSize,
+                backingScaleFactor: backingScaleFactor,
+                outputPixelFormat: outputPixelFormat,
+                viewportRegion: viewportRegion,
+                framingViewportSize: framingViewportSize,
+                config: pureConfig,
+                waitUntilCompleted: waitUntilCompleted,
+                completion: completion
+            )
+            return
+        }
+
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
             completion?(0)
             throw RendererError.commandBufferFailed
@@ -558,7 +686,7 @@ public final class ASCIIRenderer {
 
         let pipeline = try proceduralPipelineState(for: outputPixelFormat)
         let scale = max(1.0, Double(backingScaleFactor))
-        let cellPixelWidth = max(2.0, config.cellWidth * scale)
+        let cellPixelWidth = max(2.0, pureConfig.cellWidth * scale)
         let metrics = ASCIIGridCalculator.gridMetrics(
             viewportSize: viewportSize,
             cellWidth: cellPixelWidth
@@ -572,7 +700,7 @@ public final class ASCIIRenderer {
 
         let atlasKey = GlyphAtlasKey(
             characters: BuiltInWallpaperPreset.proceduralGlyphRamp,
-            fontName: config.fontName
+            fontName: pureConfig.fontName
         )
         let atlas = try resolveAtlas(for: atlasKey)
         let grids = try cellGrids(columns: columns, rows: rows)
@@ -586,7 +714,7 @@ public final class ASCIIRenderer {
             uvTransform: UVTransform(scaleX: 1, scaleY: 1),
             viewportRegion: viewportRegion,
             glyphCount: atlas.glyphCount,
-            config: config
+            config: pureConfig
         )
         var procParams = ProceduralParams(
             presetID: preset.shaderID,

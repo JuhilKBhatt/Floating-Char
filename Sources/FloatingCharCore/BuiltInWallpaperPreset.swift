@@ -1,62 +1,71 @@
 import Foundation
 
-/// Real-time GPU-generated ASCII wallpaper presets requiring zero bundled media files
-/// and zero decoded frame RAM.
+/// Real-time GPU-rendered ASCII wallpaper presets requiring zero external files
+/// and minimal memory.
 public enum BuiltInWallpaperPreset: String, CaseIterable, Codable, Equatable, Hashable, Identifiable, Sendable {
     case sakuraTree
-    case autumnGinkgo
-    case midnightAurora
-    case digitalRain
+    case animeGirl
+    case aurora
+    case hondaFireblade
 
     public var id: String { rawValue }
 
-    /// Stable numeric ID matching `proceduralCellCompute` in `ASCIIShader.metal`.
+    /// Stable numeric ID matching `ASCIIRenderer` and `proceduralCellCompute` in `ASCIIShader.metal`.
     public var shaderID: UInt32 {
         switch self {
         case .sakuraTree: 0
-        case .autumnGinkgo: 1
-        case .midnightAurora: 2
-        case .digitalRain: 3
+        case .animeGirl: 1
+        case .aurora: 2
+        case .hondaFireblade: 3
         }
     }
 
     public var displayName: String {
         switch self {
         case .sakuraTree: "Sakura Tree"
-        case .autumnGinkgo: "Autumn Ginkgo"
-        case .midnightAurora: "Midnight Aurora"
-        case .digitalRain: "Digital Rain"
+        case .animeGirl: "Anime Girl"
+        case .aurora: "Aurora"
+        case .hondaFireblade: "Honda Fireblade"
         }
     }
 
     public var shortName: String {
         switch self {
         case .sakuraTree: "Sakura"
-        case .autumnGinkgo: "Ginkgo"
-        case .midnightAurora: "Aurora"
-        case .digitalRain: "Rain"
+        case .animeGirl: "Anime"
+        case .aurora: "Aurora"
+        case .hondaFireblade: "Fireblade"
+        }
+    }
+
+    public var cardSubtitle: String {
+        switch self {
+        case .sakuraTree: "Cherry Blossom"
+        case .animeGirl: "Blinking Portrait"
+        case .aurora: "Northern Lights"
+        case .hondaFireblade: "360° Superbike"
         }
     }
 
     public var subtitle: String {
         switch self {
         case .sakuraTree: "Swaying cherry blossoms & drifting petals"
-        case .autumnGinkgo: "Golden foliage & autumn breeze"
-        case .midnightAurora: "Flowing northern lights & starfield"
-        case .digitalRain: "Cascading glowing ASCII rain trails"
+        case .animeGirl: "Expressive anime portrait with natural blinking"
+        case .aurora: "Flowing northern lights & starfield"
+        case .hondaFireblade: "Spinning 3D Honda CBR1000RR-R Fireblade"
         }
     }
 
     public var symbolName: String {
         switch self {
         case .sakuraTree: "leaf.fill"
-        case .autumnGinkgo: "wind"
-        case .midnightAurora: "sparkles"
-        case .digitalRain: "chevron.left.forwardslash.chevron.right"
+        case .animeGirl: "eye.fill"
+        case .aurora: "sparkles"
+        case .hondaFireblade: "flame.fill"
         }
     }
 
-    /// Four-stop swatch gradient used in the preset picker UI (normalized sRGB hex values).
+    /// Four-stop swatch gradient used in the preset picker UI (normalized sRGB values).
     public var previewColors: [RGBColor] {
         switch self {
         case .sakuraTree:
@@ -66,28 +75,53 @@ public enum BuiltInWallpaperPreset: String, CaseIterable, Codable, Equatable, Ha
                 RGBColor(red: 0.98, green: 0.56, blue: 0.76),
                 RGBColor(red: 1.00, green: 0.88, blue: 0.94)
             ]
-        case .autumnGinkgo:
+        case .animeGirl:
             [
-                RGBColor(red: 0.14, green: 0.08, blue: 0.02),
-                RGBColor(red: 0.58, green: 0.34, blue: 0.07),
-                RGBColor(red: 0.94, green: 0.72, blue: 0.22),
-                RGBColor(red: 1.00, green: 0.93, blue: 0.62)
+                RGBColor(red: 0.06, green: 0.04, blue: 0.14),
+                RGBColor(red: 0.22, green: 0.18, blue: 0.48),
+                RGBColor(red: 0.16, green: 0.76, blue: 0.94),
+                RGBColor(red: 0.94, green: 0.56, blue: 0.82)
             ]
-        case .midnightAurora:
+        case .aurora:
             [
                 RGBColor(red: 0.03, green: 0.06, blue: 0.16),
                 RGBColor(red: 0.10, green: 0.56, blue: 0.52),
                 RGBColor(red: 0.18, green: 0.90, blue: 0.76),
                 RGBColor(red: 0.62, green: 0.36, blue: 0.96)
             ]
-        case .digitalRain:
+        case .hondaFireblade:
             [
-                RGBColor(red: 0.01, green: 0.06, blue: 0.02),
-                RGBColor(red: 0.04, green: 0.38, blue: 0.14),
-                RGBColor(red: 0.18, green: 0.88, blue: 0.36),
-                RGBColor(red: 0.82, green: 1.00, blue: 0.86)
+                RGBColor(red: 0.10, green: 0.04, blue: 0.12),
+                RGBColor(red: 0.08, green: 0.24, blue: 0.72),
+                RGBColor(red: 0.86, green: 0.12, blue: 0.16),
+                RGBColor(red: 0.96, green: 0.96, blue: 0.98)
             ]
         }
+    }
+
+    /// Pure deterministic eyelid closure factor (`0.0` = open, `1.0` = closed) for the blinking
+    /// Anime Girl portrait. Blinks once every `3.8s` for `~0.24s`, with a natural double-blink
+    /// on every third cycle.
+    public static func animeBlinkClosedFactor(at time: Double) -> Double {
+        let cyclePeriod = 3.8
+        let safeTime = max(0.0, time)
+        let cycleIndex = Int(floor(safeTime / cyclePeriod))
+        let local = safeTime - Double(cycleIndex) * cyclePeriod
+
+        // Primary blink centered near 3.65s inside each 3.8s cycle.
+        let primary = blinkPulse(local: local, start: 3.53, duration: 0.24)
+        // Quick natural double-blink on every 3rd cycle.
+        let secondary: Double = (cycleIndex % 3 == 2)
+            ? blinkPulse(local: local, start: 3.16, duration: 0.20)
+            : 0.0
+        return max(primary, secondary)
+    }
+
+    private static func blinkPulse(local: Double, start: Double, duration: Double) -> Double {
+        guard local >= start && local <= start + duration else { return 0.0 }
+        let u = (local - start) / duration
+        // Smooth raised-sine pulse peaking at 1.0 at mid-blink.
+        return sin(u * .pi)
     }
 
     /// Fixed 56-character glyph ramp whose exact indices are addressed by `proceduralCellCompute`.
@@ -97,7 +131,7 @@ public enum BuiltInWallpaperPreset: String, CaseIterable, Codable, Equatable, Ha
     /// - `11...32`: `.,'~-+*coeasunyYVX08%@` (foliage & blossom density, airy -> dense)
     /// - `33...42`: `.,'*~+ovyx` (falling petals & stars)
     /// - `43...52`: `-_~=.,/\\*o` (ground horizon & settled petals)
-    /// - `53...55`: `#1:` (rain & accent glyphs)
+    /// - `53...55`: `#1:` (accents)
     public static let proceduralGlyphRamp: String =
         " |/\\:;!irvx.,'~-+*coeasunyYVX08%@.,'*~+ovyx-_~=.,/\\*o#1:"
 }

@@ -207,7 +207,7 @@ struct StyleControlsView: View {
                         .font(.system(size: 11, weight: isActive ? .semibold : .medium))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    Text(preset.shortName == "Sakura" ? "Cherry Blossom" : (preset.shortName == "Ginkgo" ? "Golden Leaf" : (preset.shortName == "Aurora" ? "Northern Lights" : "ASCII Rain")))
+                    Text(preset.cardSubtitle)
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

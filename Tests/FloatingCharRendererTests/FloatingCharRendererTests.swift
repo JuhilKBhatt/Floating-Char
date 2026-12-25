@@ -452,5 +452,42 @@ struct FloatingCharRendererTests {
         #expect(groundDiff.pct < 0.5, "Ground bed should stay anchored (got \(groundDiff.pct)%)")
         #expect(outerSkyDiff.pct < 0.5, "Outer night sky should stay anchored (got \(outerSkyDiff.pct)%)")
         #expect(renderMS < 15.0, "1080p offscreen sync render unexpectedly slow: \(renderMS) ms")
+
+        // Verify pure black cell background even when backgroundBleed > 0 (no colored underlay boxes).
+        let bleedCfg = ASCIIVisualConfig(cellWidth: 10, colorMode: .fullColor, colorDepth: .eightBit, backgroundBleed: 0.6)
+        let bleedBytes = readBGRA(try renderer.renderProceduralOffscreen(
+            preset: .sakuraTree, time: 2.0, outputSize: CGSize(width: 640, height: 360), pixelFormat: .bgra8Unorm, config: bleedCfg
+        ))
+        let cellW = 10
+        let cellH = Int(ceil(10.0 * ASCIIGridCalculator.defaultCellAspectRatio))
+        var checkedLitCells = 0
+        var nonBlackCorners = 0
+        for row in 6..<18 {
+            for col in 16..<48 {
+                let x0 = col * cellW
+                let y0 = row * cellH
+                guard x0 + cellW <= 640, y0 + cellH <= 360 else { continue }
+                var hasLit = false
+                for y in y0..<(y0 + cellH) {
+                    for x in x0..<(x0 + cellW) {
+                        let o = (y * 640 + x) * 4
+                        if Int(bleedBytes[o]) + Int(bleedBytes[o + 1]) + Int(bleedBytes[o + 2]) > 80 {
+                            hasLit = true
+                            break
+                        }
+                    }
+                    if hasLit { break }
+                }
+                if hasLit {
+                    checkedLitCells += 1
+                    let cornerOffset = (y0 * 640 + x0) * 4
+                    if bleedBytes[cornerOffset] != 0 || bleedBytes[cornerOffset + 1] != 0 || bleedBytes[cornerOffset + 2] != 0 {
+                        nonBlackCorners += 1
+                    }
+                }
+            }
+        }
+        #expect(checkedLitCells > 20, "Expected lit canopy cells to inspect, got \(checkedLitCells)")
+        #expect(nonBlackCorners == 0, "Expected pure black backgrounds behind canopy glyphs, found \(nonBlackCorners)/\(checkedLitCells) tinted cell corners")
     }
 }

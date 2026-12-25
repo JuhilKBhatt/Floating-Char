@@ -1247,9 +1247,8 @@ kernel void proceduralCellCompute(
             break;
     }
 
-    float3 underlay = mix(uniforms.backgroundColor.rgb, rgb * 0.45, clamp(underlayScale * (0.4 + uniforms.backgroundBleed * 1.4), 0.0, 0.35));
     cellColorGrid.write(float4(rgb, glyphIdx), gid);
-    cellMetaGrid.write(float4(underlay, 1.0), gid);
+    cellMetaGrid.write(float4(uniforms.backgroundColor.rgb, 1.0), gid);
 }
 
 fragment float4 asciiFragmentProcedural(

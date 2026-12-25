@@ -46,13 +46,14 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Progress Log
 
-### 2026-12-25 — v1.10.1 Calm Tree-in-the-Wind Motion Fix (Zero Motion Sickness)
-- **Root Cause**: The initial procedural tree presets shifted all 4 falling-petal grid layers in lockstep across the whole screen, swayed the entire trunk/canopy back and forth rigidly at `2.05 rad/s`, and fed a per-cell `sin(time * 2.3)` shimmer into `glyphIdx`, creating full-screen optical flow and strobing.
-- **Completed** (`fix/sakura-wind-motion`):
+### 2026-12-25 — v1.10.1 Calm Tree-in-the-Wind Motion Fix & Pure Black Preset Background
+- **Root Cause**: The initial procedural tree presets shifted all 4 falling-petal grid layers in lockstep across the whole screen, swayed the entire trunk/canopy back and forth rigidly at `2.05 rad/s`, fed a per-cell `sin(time * 2.3)` shimmer into `glyphIdx` (causing full-screen optical flow and strobing), and mixed `rgb * 0.45` into `cellMetaGrid` (drawing visible tinted boxes behind glyphs).
+- **Completed** (`fix/sakura-wind-motion`, `fix/preset-pure-black-bg`):
   - **Anchored Frame of Reference (`ASCIIShader.metal`)**: Kept trunk, roots, lower primary forks, ground horizon & settled petals 100% stationary (removed `time` drift on `gNoise` and `windBase` on trunk/roots), and added a subtle stationary twinkling night sky starfield (`cellSeed > 0.992`).
   - **Localized Breeze Wave & Zero Strobing**: Replaced rigid sway with a slow, localized traveling breeze wave (`0.009 * heightWeight * gust`, flexing outer tips `~1–2` cells), moved `noiseCoord` strictly with `localBreeze`, and removed time shimmer from `glyphIdx`.
+  - **Pure Black Background Behind Characters**: Removed the `underlay` color mix from `proceduralCellCompute` so `cellMetaGrid` writes pure `uniforms.backgroundColor.rgb` (`#000000`) with zero tinted boxes behind glyphs regardless of `backgroundBleed`.
   - **36 Independent Falling Petals**: Replaced the full-screen grid-shift loop with 36 staggered, independent falling petal particles detaching from inside the canopy over `7.5–14.5s` along gentle curved arcs.
-  - **Verification**: Added `sakuraTreeMotionIsCalmAndAnchored` regression test (`1920×1080` diff over `0.5s`: `total=1.06%`, `canopy=3.40%`, `trunk=0.41%`, `ground=0.28%`, `outerSky=0.01%`, steady-state render **`1.13–1.24 ms/frame`**). Visually verified `t=2.0s, 2.5s, 3.0s, 3.5s` frames. **58/58 tests passing.** Rebuilt `dist/Floating-Char-1.10.1.dmg`.
+  - **Verification**: Added `sakuraTreeMotionIsCalmAndAnchored` regression test (`1920×1080` diff over `0.5s`: `total=1.06%`, `canopy=3.40%`, `trunk=0.41%`, `ground=0.28%`, `outerSky=0.01%`, steady-state render **`1.13–1.24 ms/frame`**, and pure `#000000` cell corners even with `backgroundBleed = 0.6`). Visually verified `t=2.0s, 2.5s, 3.0s, 3.5s` frames. **58/58 tests passing.** Rebuilt `dist/Floating-Char-1.10.1.dmg`.
 
 ### 2026-12-25 — v1.10.0 Built-in Procedural Preset Wallpapers (Sakura Tree & Curated Presets)
 - **Motivation**: Add ready-to-use animated ASCII wallpapers with zero external file setup, inspired by the swaying ASCII tree aesthetic (`snapgram.io_405543256868.mp4`), adapted into a **Sakura Tree** (without the bottom code overlay) alongside three complementary scenes.

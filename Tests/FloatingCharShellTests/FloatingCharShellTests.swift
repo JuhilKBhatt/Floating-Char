@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import CoreGraphics
 import FloatingCharCore
 import FloatingCharMedia
@@ -764,11 +765,44 @@ struct FloatingCharShellTests {
         let tempCacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("fc-matte-cache-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempCacheDir) }
 
-        let fixturesURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/Dreamy #pitstop.mov")
-        guard FileManager.default.fileExists(atPath: fixturesURL.path) else { return }
+        let tempVideoURL = tempCacheDir.appendingPathComponent("short_hd.mov")
+        try FileManager.default.createDirectory(at: tempCacheDir, withIntermediateDirectories: true)
+        do {
+            let writer = try AVAssetWriter(outputURL: tempVideoURL, fileType: .mov)
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: 640,
+                AVVideoHeightKey: 360
+            ])
+            let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+                assetWriterInput: input,
+                sourcePixelBufferAttributes: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferWidthKey as String: 640,
+                    kCVPixelBufferHeightKey as String: 360
+                ]
+            )
+            writer.add(input)
+            writer.startWriting()
+            writer.startSession(atSourceTime: .zero)
+            for frame in 0..<24 {
+                while !input.isReadyForMoreMediaData {
+                    try await Task.sleep(nanoseconds: 5_000_000)
+                }
+                var pb: CVPixelBuffer?
+                CVPixelBufferCreate(kCFAllocatorDefault, 640, 360, kCVPixelFormatType_32BGRA, nil, &pb)
+                if let pb {
+                    CVPixelBufferLockBaseAddress(pb, [])
+                    if let base = CVPixelBufferGetBaseAddress(pb) {
+                        memset(base, Int32(frame * 8), CVPixelBufferGetBytesPerRow(pb) * 360)
+                    }
+                    CVPixelBufferUnlockBaseAddress(pb, [])
+                    adaptor.append(pb, withPresentationTime: CMTime(value: Int64(frame), timescale: 24))
+                }
+            }
+            input.markAsFinished()
+            await writer.finishWriting()
+        }
 
         let coordinator = WallpaperCoordinator(
             settingsStore: AppSettingsStore(defaults: defaults),
@@ -776,9 +810,9 @@ struct FloatingCharShellTests {
             allowModelAutoDownload: false,
             matteDiskCache: MatteDiskCache(cacheDirectory: tempCacheDir)
         )
-        coordinator.config.ramCacheBudgetMB = 24
+        coordinator.config.ramCacheBudgetMB = 32
         coordinator.config.maskMode = .full
-        await coordinator.loadMedia(from: fixturesURL, persistSelection: false)
+        await coordinator.loadMedia(from: tempVideoURL, persistSelection: false)
         await coordinator.waitForRAMEncodesForTesting()
         #expect(coordinator.primaryHasRAMBankForTesting == true)
 

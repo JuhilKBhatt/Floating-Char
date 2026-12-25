@@ -27,8 +27,8 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 
 ## Current Focus
 
-- **v1.11.0 Curated High-Quality Built-in Presets Complete**: Replaced the preset gallery with **Sakura Tree** (calm swaying cherry blossoms & 36 drifting petals), **Anime Girl** (pixel-aligned open/closed portrait with natural blinking & double-blink cycle, bundled at `~460 KB` total), **Aurora** (3-ribbon emerald/cyan/violet northern lights, alpine ridges & lake reflections), and **Honda Fireblade** (real-time 3D GPU-rendered **Honda CBR1000RR-R Fireblade SP** spinning 360° in HRC Red/White/Blue tricolor livery with hollow 5-Y-spoke gold rims, Öhlins USD forks, twin-slit LED headlights & titanium exhaust). All 4 presets render on pure `#000000` black with zero mipmap border seams at **`1.19–1.40 ms/frame` (`1920×1080`)**. **58/58 tests passing.**
-- Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.11.0.dmg`.
+- **v1.11.1 Video RAM Cache Quality Fix Complete**: Eliminated the `0.55×` vertical squashing and `224–384 px` resolution collapse in `RAMFrameBankPlanner`. Video RAM banks now store **full isotropic square pixels (`verticalCompressionFactor = 1.0`)** with a **`>= 640 px` HD quality floor** (default budget `64 MB`, presets `0 / 32 / 48 / 64 / 96 MB`, staying under `< 200 MB` total app RAM). Long HD/4K videos that cannot fit at `>= 640×360` within budget now gracefully stay on full-resolution zero-copy `VideoFrameProvider` instead of degrading quality. **58/58 tests passing.**
+- Rebuilt `dist/Floating-Char.app` and `dist/Floating-Char-1.11.1.dmg`.
 - Next candidates (Post-v1 roadmap): Developer ID notarization & Homebrew Cask, drag-and-drop playlists, and background color controls.
 
 ---
@@ -45,6 +45,12 @@ Build **Floating-Char**, a lightweight, native macOS live desktop background app
 ---
 
 ## Progress Log
+
+### 2026-12-25 — v1.11.1 Video RAM Cache Quality Fix (Isotropic HD Floor)
+- **Root Cause**: `RAMFrameBankPlanner` previously set `verticalCompressionFactor = 0.55` and allowed downscaling to `224–320 px` wide, crushing 20–30s 1080p/4K videos down to `320×98` (with half-height NV12 chroma reduced to only `160×49`).
+- **Completed** (`fix/video-ram-cache-quality`):
+  - **Isotropic HD Quality Floor (`RAMFrameBankPlanner.swift`, `AppVersion.swift`)**: Set `verticalCompressionFactor = 1.0`, raised `primaryMaxDimensions = [1024, 960, 896, 832, 768, 704, 640]` (`fallbackMaxDimensions = [768, 704, 640]`), enforced a `>= 640 px` horizontal floor for HD/4K video baking (falling back cleanly to native zero-copy `VideoFrameProvider` instead of degrading), and updated presets to `0 / 32 / 48 / 64 / 96 MB` (`defaultBudgetMB = 64`).
+  - **Tests**: Updated `ramFrameBankPlanner` to assert isotropic `16:9` aspect ratio (`>= 640×360`) on short loops and `nil` (native streaming fallback) on long videos exceeding budget; updated `coordinatorReleasesVideoRAMBankInMaskedMode` to bake a crisp short `640×360` MOV fixture. **58/58 tests passing.** Rebuilt `dist/Floating-Char-1.11.1.dmg`.
 
 ### 2026-12-25 — v1.11.0 Curated High-Quality Presets (Sakura Tree, Anime Girl, Aurora, Honda Fireblade)
 - **Completed** (`feature/curated-presets-v2`):
